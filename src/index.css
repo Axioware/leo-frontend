@@ -1,0 +1,273 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/inter";
+@import "@fontsource/barlow-condensed/600.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ------------------------------------------------------------------ */
+/* Design tokens. Dark is the default theme (:root).                   */
+/* ------------------------------------------------------------------ */
+:root {
+  --paper: #12141a;
+  --surface: #1d2027;
+  --line: #2c2c34;
+  --ink: #f5f5f7;
+  --muted: #a7a7af;
+  --muted-2: #8b8b94;
+  --thead: #aab6d3;
+  --thead-bg: #1a2338;
+  --seg-track: #282c35;
+  --seg-active: #3e4149;
+  --seg-active-ink: #93c5fd;
+  --brand: #60a5fa;
+  --brand-strong: #3b82f6;
+  --brand-soft: #93c5fd;
+  --gold: #b8842a;
+  --danger: #dc2626;
+  --success: #22c55e;
+
+  --shadow-soft: 0 0 0 0.5px rgba(255, 255, 255, 0.04), 0 4px 16px -8px rgba(0, 0, 0, 0.5);
+  /* Sidebar/header zone background (stays navy in both themes). */
+  --shell-bg: linear-gradient(180deg, #0c1a3a 0%, #0a1226 40%, #12141a 100%);
+  --dialer-floater-h: 0px;
+
+  /* shadcn semantic tokens mapped onto the palette above */
+  --background: var(--paper);
+  --foreground: var(--ink);
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --popover: var(--surface);
+  --popover-foreground: var(--ink);
+  --primary: var(--brand-strong);
+  --primary-foreground: #ffffff;
+  --secondary: var(--seg-track);
+  --secondary-foreground: var(--ink);
+  --muted-foreground: var(--muted);
+  --accent: rgba(255, 255, 255, 0.06);
+  --accent-foreground: var(--ink);
+  --destructive: var(--danger);
+  --border: var(--line);
+  --input: var(--line);
+  --ring: var(--brand);
+  --radius: 0.5rem;
+  --sidebar: transparent;
+  --sidebar-foreground: var(--ink);
+  --sidebar-border: var(--line);
+  color-scheme: dark;
+}
+
+/*
+ * PROVISIONAL light theme. The reference's light values were NOT observed;
+ * these are placeholder values to be revisited. Sidebar/header zone stays navy.
+ */
+.light {
+  --paper: #f5f6f8;
+  --surface: #ffffff;
+  --line: #e3e5ea;
+  --ink: #14161c;
+  --muted: #5b6070;
+  --muted-2: #7a7f8e;
+  --thead: #4a5778;
+  --thead-bg: #eaf0fb;
+  --seg-track: #e8eaef;
+  --seg-active: #ffffff;
+  --seg-active-ink: #2563eb;
+  --shadow-soft: 0 0 0 0.5px rgba(0, 0, 0, 0.04), 0 4px 16px -8px rgba(20, 22, 28, 0.15);
+  --accent: rgba(0, 0, 0, 0.05);
+  color-scheme: light;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-muted-2: var(--muted-2);
+  --color-thead: var(--thead);
+  --color-thead-bg: var(--thead-bg);
+  --color-seg-track: var(--seg-track);
+  --color-seg-active: var(--seg-active);
+  --color-seg-active-ink: var(--seg-active-ink);
+  /* NOTE: spec's "accent" tokens are exposed as "brand" to avoid clashing with shadcn's accent. */
+  --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
+  --color-brand-soft: var(--brand-soft);
+  --color-gold: var(--gold);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+
+  --shadow-soft: var(--shadow-soft);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter Variable", system-ui, sans-serif;
+  --font-numerals: "Barlow Condensed", "Inter Variable", system-ui, sans-serif;
+}
+
+@layer base {
+  * {
+    @apply border-line outline-brand/50;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: var(--paper);
+    background-image: radial-gradient(1300px 620px at 50% -22%, rgba(59, 130, 246, 0.07), transparent 60%);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 1px solid var(--brand);
+    outline-offset: 1px;
+  }
+}
+
+/* Typography utilities */
+@utility text-page-title {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.04;
+}
+@utility text-eyebrow {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+@utility text-nav {
+  font-size: 11.5px;
+  font-weight: 500;
+}
+@utility text-nav-heading {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  color: rgb(255 255 255 / 0.45);
+}
+@utility font-numerals {
+  font-family: var(--font-numerals);
+  font-weight: 600;
+  font-size: 48px;
+  line-height: 1;
+}
+@utility text-thead {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.025em;
+  color: var(--thead);
+}
+@utility shadow-soft {
+  box-shadow: var(--shadow-soft);
+}
+@utility card-glow-gold {
+  background-image: radial-gradient(circle at calc(100% + 8px) -8px, rgba(184, 132, 42, 0.13), transparent 55%);
+}
+
+/* Thin dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+.light .scroll-panel {
+  scrollbar-color: rgba(0, 0, 0, 0.2) transparent;
+}
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scroll-panel {
+  scrollbar-gutter: stable;
+}
+
+/* Page entrance */
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.page-enter {
+  animation: page-enter 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-enter {
+    animation: none;
+  }
+  .motion-safe-width {
+    transition: none !important;
+  }
+}
+
+/* react-day-picker theming */
+@import "react-day-picker/style.css";
+.rdp-root {
+  --rdp-accent-color: var(--brand-strong);
+  --rdp-accent-background-color: rgba(96, 165, 250, 0.18);
+  --rdp-range_middle-background-color: rgba(96, 165, 250, 0.14);
+  --rdp-range_middle-color: var(--ink);
+  --rdp-day_button-border-radius: 6px;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+/* Tab strips: scroll horizontally, hide the bar, fade the clipped edges. */
+[role='tablist'] { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+[role='tablist']::-webkit-scrollbar { display: none; }
+[role='tablist'] > * { flex-shrink: 0; }
+[role='tablist'][data-fade-l], [role='tablist'][data-fade-r] {
+  mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent 100%);
+}
+[role='tablist'][data-fade-l] { --fade-l: 28px; }
+[role='tablist'][data-fade-r] { --fade-r: 28px; }
