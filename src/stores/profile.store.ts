@@ -21,7 +21,7 @@ export const useProfileStore = create<ProfileState>()(
   persist(
     (set) => ({
       info: { name: 'Alex Morgan', email: 'alex@example.invalid', photo: null },
-      card: { cardName: 'Alex Morgan', title: 'Acquisitions Manager', company: 'Atlas Homes', department: 'Acquisitions', phones: ['(555) 010-0100'], emails: [], includeLogin: true },
+      card: { cardName: 'Alex Morgan', title: 'Sales Manager', company: 'Atlas Homes', department: 'Sales', phones: ['(555) 010-0100'], emails: [], includeLogin: true },
       availability: { own: false, days, tz: 'workspace', length: 'default', remindDay: true, remindHour: true },
       line: { cell: '', greeting: 'Default' }, accounts: [{ id: 'ac1', email: 'demo.user@example.invalid', provider: 'Outlook' }], emailAvailable: true, twoFactor: false,
       signature: 'Alex Morgan<br>Atlas Homes<br>(555) 010-0100', density: 'comfortable', signedOut: false, referrals: [{ id: 'r1', name: 'Casey Whitlock', status: 'Signed up' }, { id: 'r2', name: 'Jules Everett', status: 'Invited' }],

@@ -14,7 +14,7 @@ export function TeamPlaceRing({ percentile, rank, of }: { percentile: number; ra
         <text x="28" y="32" textAnchor="middle" fontSize="12" fontWeight="700" fill={color}>#{rank}</text>
       </svg>
       <div>
-        <p className="text-eyebrow flex items-center gap-1.5">Team place <InfoPopover text="Where this rep sits among acquisitions reps by contracts in the range. The ring fills the inverse of the percentile." label="About team place" /></p>
+        <p className="text-eyebrow flex items-center gap-1.5">Team place <InfoPopover text="Where this rep sits among sales reps by contracts in the range. The ring fills the inverse of the percentile." label="About team place" /></p>
         <p className="text-xs text-muted">{rank} of {of} reps</p>
       </div>
     </div>

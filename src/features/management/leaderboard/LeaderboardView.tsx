@@ -103,7 +103,7 @@ const money = (n: number) => (n > 0 ? <span className="text-success">{formatCurr
 export function AcquisitionsBoard({ rows, range }: { rows: LeaderboardData['acq']; range: DateRange }) {
   const empty = rows.every((r) => r.contracts.length === 0)
   return (
-    <SectionCard title="Acquisitions" icon={Trophy} bodyClassName="p-0">
+    <SectionCard title="Sales" icon={Trophy} bodyClassName="p-0">
       {empty ? (
         <EmptyState title={`No contracts yet ${isCurrentMonth(range) ? 'this month' : 'in this range'}.`} />
       ) : (
@@ -138,7 +138,7 @@ export function AcquisitionsBoard({ rows, range }: { rows: LeaderboardData['acq'
 export function DispositionsBoard({ rows, range }: { rows: LeaderboardData['dispo']; range: DateRange }) {
   const empty = rows.every((r) => r.deals.length === 0 && r.inEscrow === 0)
   return (
-    <SectionCard title="Dispositions" icon={Handshake} bodyClassName="p-0">
+    <SectionCard title="Operations" icon={Handshake} bodyClassName="p-0">
       {empty ? (
         <EmptyState title={`No deals ${isCurrentMonth(range) ? 'this month' : 'in this range'}.`} />
       ) : (

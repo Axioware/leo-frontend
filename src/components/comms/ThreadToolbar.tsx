@@ -1,3 +1,4 @@
+import { roleLabel } from '@/lib/roleLabel'
 import { ChevronDown, Filter, Lock, Users } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { EventVisibility } from '@/components/comms/MessageList'
@@ -20,14 +21,14 @@ export function ConversationTypeMenu({ value, onChange }: { value: EventVisibili
 }
 
 export function ParticipantMenu({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const label = value === 'everyone' ? 'Everyone' : value.startsWith('user:') ? commsUsers.find((u) => u.id === value.slice(5))?.name ?? 'Everyone' : value.slice(5)
+  const label = value === 'everyone' ? 'Everyone' : value.startsWith('user:') ? commsUsers.find((u) => u.id === value.slice(5))?.name ?? 'Everyone' : roleLabel(value.slice(5))
   const item = (v: string, l: string) => <button key={v} type="button" onClick={() => onChange(v)} className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs capitalize hover:bg-ink/5">{l}{value === v && <span className="text-brand">✓</span>}</button>
   return (
     <Popover><PopoverTrigger className={btn} aria-label="Participant filter"><Users className="size-3.5" aria-hidden /><span className="capitalize">{label}</span><ChevronDown className="size-3" aria-hidden /></PopoverTrigger>
       <PopoverContent align="start" className="w-52 gap-0 border border-line bg-surface p-2">
         {item('everyone', 'Everyone')}
         <p className="text-eyebrow px-2 pt-2 pb-1">Users</p>{commsUsers.map((u) => item(`user:${u.id}`, u.name))}
-        <p className="text-eyebrow px-2 pt-2 pb-1">Roles</p>{roleOptions.map((r) => item(`role:${r}`, r === 'tc' ? 'Transaction Coordinator' : r))}
+        <p className="text-eyebrow px-2 pt-2 pb-1">Roles</p>{roleOptions.map((r) => item(`role:${r}`, roleLabel(r)))}
       </PopoverContent></Popover>
   )
 }

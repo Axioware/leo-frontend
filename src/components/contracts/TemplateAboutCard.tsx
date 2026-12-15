@@ -28,7 +28,7 @@ export function TemplateAboutCard({ form }: { form: UseFormReturn<TemplateFormVa
           <div className="grid gap-1.5 sm:grid-cols-2">{roleOptions.map((r) => <label key={r} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs"><input type="checkbox" checked={field.value.includes(r)} onChange={() => field.onChange(field.value.includes(r) ? field.value.filter((x) => x !== r) : [...field.value, r])} className="accent-[var(--brand-strong)]" />{r}</label>)}</div>
         )} />
       </FormField>
-      <FormField label="Show it on"><select aria-label="Show it on" {...register('showOn')} className={inputCls}><option>Every deal</option><option>Wholesale deals only</option><option>Novation deals only</option><option>Acquisitions pipeline only</option></select></FormField>
+      <FormField label="Show it on"><select aria-label="Show it on" {...register('showOn')} className={inputCls}><option>Every deal</option><option>Wholesale deals only</option><option>Novation deals only</option><option>Sales pipeline only</option></select></FormField>
       <Controller control={control} name="requiresSignature" render={({ field }) => (
         <label className={toggleCard(field.value)}><input type="checkbox" checked={field.value} onChange={(e) => field.onChange(e.target.checked)} className="mt-0.5 accent-[var(--brand-strong)]" /><span><b>Does this document require signatures?</b><span className="block text-muted">Yes: from a deal, Generate document fills it and sends it out for signature.</span></span></label>
       )} />

@@ -9,7 +9,7 @@ export function DealPicker({ dealId, onChange }: { dealId: string | null; onChan
   return (
     <div className="space-y-3">
       <select aria-label="Deal" value={dealId ?? ''} onChange={(e) => onChange(e.target.value || null)} className="h-9 w-full rounded-lg border border-line bg-paper px-2.5 text-xs">
-        <option value="">Pick a deal from Dispositions</option>
+        <option value="">Pick a deal from Operations</option>
         {seedDeals.map((d) => <option key={d.id} value={d.id}>{d.address}, {d.city} · {d.type} · {formatMoney(d.price)}</option>)}
       </select>
       {deal && (

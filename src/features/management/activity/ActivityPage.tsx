@@ -131,7 +131,7 @@ export default function ActivityPage() {
       <PageBand icon={ActivityIcon} title="Activity" subtitle="Live calls plus each teammate's dials, talk time, offers and contracts" />
       <PageBody>
         <LivePanel />
-        <SectionCard title="Up next for a lead · acquisitions distribution" eyebrow actions={<span className="text-[11px] text-muted">Drag or use the arrows to reorder</span>}><RotationList /></SectionCard>
+        <SectionCard title="Up next for a lead · sales distribution" eyebrow actions={<span className="text-[11px] text-muted">Drag or use the arrows to reorder</span>}><RotationList /></SectionCard>
         <DistributionCheck />
         <TeamActivity />
         <DistributionLog />

@@ -40,7 +40,7 @@ const channelCol = (c: string): MetricColumn => ({
   leads: (r) => r.sets.newLeads.filter((l) => l.channel === c),
 })
 
-/** ~43 acquisitions columns for the Detailed → Acquisitions tables and the Overview breakdown. */
+/** ~43 sales columns for the Detailed → Sales tables and the Overview breakdown. */
 export const acqColumns: MetricColumn[] = [
   count('newLeads', 'Total'),
   ...[...channels].sort().map(channelCol),

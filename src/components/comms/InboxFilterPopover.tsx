@@ -1,3 +1,4 @@
+import { roleLabel } from '@/lib/roleLabel'
 import { useState } from 'react'
 import { ChevronRight, Filter } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -7,7 +8,7 @@ import { defaultThreadFilters, useCommsStore } from '@/stores/comms.store'
 import { cn } from '@/lib/utils'
 import type { SavedThreadFilter, ThreadFilterState, ThreadSide } from '@/types/comms'
 
-const sides: { id: ThreadSide; label: string }[] = [{ id: 'acquisitions', label: 'Acquisitions threads' }, { id: 'dispositions', label: 'Dispositions threads' }, { id: 'blast', label: 'Buyer Blast' }]
+const sides: { id: ThreadSide; label: string }[] = [{ id: 'acquisitions', label: 'Sales threads' }, { id: 'dispositions', label: 'Operations threads' }, { id: 'blast', label: 'Buyer Blast' }]
 const createdOpts = [['any', 'Any time'], ['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days']] as const
 const roles = ['acquisitions', 'dispositions', 'underwriter', 'tc', 'manager']
 
@@ -16,7 +17,7 @@ export function activeFilterChips(f: ThreadFilterState, saved: SavedThreadFilter
   if (f.side !== 'acquisitions') out.push({ key: 'side', label: sides.find((s) => s.id === f.side)!.label })
   if (f.rep) out.push({ key: 'rep', label: `Rep: ${commsUsers.find((u) => u.id === f.rep)?.name}` })
   if (f.team) out.push({ key: 'team', label: `Team: ${f.team}` })
-  if (f.role) out.push({ key: 'role', label: `Role: ${f.role}` })
+  if (f.role) out.push({ key: 'role', label: `Role: ${roleLabel(f.role)}` })
   if (f.created !== 'any') out.push({ key: 'created', label: `Created: ${createdOpts.find((c) => c[0] === f.created)?.[1]}` })
   if (f.savedId) out.push({ key: 'savedId', label: saved.find((s) => s.id === f.savedId)?.name ?? 'Saved filter' })
   return out
@@ -52,7 +53,7 @@ export function InboxFilterPopover() {
           <p className="text-eyebrow px-2 pt-2 pb-1">People</p>
           <SubRow label="Rep" value={commsUsers.find((u) => u.id === filters.rep)?.name ?? 'Anyone'} options={userOpts} onPick={(v) => setFilters({ rep: v })} />
           <SubRow label="Team / manager" value={filters.team ?? 'Any'} options={[[null, 'Any'], ['Team A', 'Team A'], ['Team B', 'Team B']]} onPick={(v) => setFilters({ team: v })} />
-          <SubRow label="Role" value={filters.role ?? 'Any'} options={[[null, 'Any'], ...roles.map((r): [string, string] => [r, r])]} onPick={(v) => setFilters({ role: v })} />
+          <SubRow label="Role" value={filters.role ? roleLabel(filters.role) : 'Any'} options={[[null, 'Any'], ...roles.map((r): [string, string] => [r, roleLabel(r)])]} onPick={(v) => setFilters({ role: v })} />
           <p className="text-eyebrow px-2 pt-2 pb-1">Date</p>
           <SubRow label="Date lead created" value={createdOpts.find((c) => c[0] === filters.created)![1]} options={createdOpts.map(([v, l]): [string, string] => [v, l])} onPick={(v) => setFilters({ created: (v ?? 'any') as ThreadFilterState['created'] })} />
           <p className="text-eyebrow px-2 pt-2 pb-1">My filters</p>
@@ -72,7 +73,7 @@ export function InboxFilterPopover() {
           <input aria-label="Filter name" placeholder="Filter name" value={name} onChange={(e) => setName(e.target.value)} className="h-9 rounded-lg border border-line bg-paper px-3 text-xs" />
           <select aria-label="Rep" value={crit.rep} onChange={(e) => setCrit({ ...crit, rep: e.target.value })} className="h-9 rounded-lg border border-line bg-paper px-2 text-xs"><option value="">Any rep</option>{commsUsers.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
           <select aria-label="Temperature" value={crit.temp} onChange={(e) => setCrit({ ...crit, temp: e.target.value })} className="h-9 rounded-lg border border-line bg-paper px-2 text-xs"><option value="">Any temperature</option><option value="hot">Hot</option><option value="normal">Normal</option><option value="dead">Dead</option></select>
-          <select aria-label="Role" value={crit.role} onChange={(e) => setCrit({ ...crit, role: e.target.value })} className="h-9 rounded-lg border border-line bg-paper px-2 text-xs"><option value="">Any role</option>{roles.map((r) => <option key={r}>{r}</option>)}</select>
+          <select aria-label="Role" value={crit.role} onChange={(e) => setCrit({ ...crit, role: e.target.value })} className="h-9 rounded-lg border border-line bg-paper px-2 text-xs"><option value="">Any role</option>{roles.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}</select>
           <label className="flex items-center justify-between text-xs">Share with the team<input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} className="accent-[var(--brand-strong)]" /></label>
           <div className="flex justify-end gap-2"><button type="button" onClick={() => setDlg(false)} className="h-9 rounded-lg border border-line px-4 text-xs">Cancel</button>
             <button type="button" disabled={!name.trim()} onClick={() => { saveFilter(name.trim(), shared, { rep: crit.rep || null, role: crit.role || null, temperature: (crit.temp || undefined) as 'hot' | undefined }); setName(''); setDlg(false) }} className="h-9 rounded-lg bg-brand-strong px-4 text-xs font-medium text-white disabled:opacity-50">Save filter</button></div>

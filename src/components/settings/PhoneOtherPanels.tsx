@@ -19,7 +19,7 @@ export function CallsAtOnce() {
 }
 
 export function CallFlows() {
-  return <SettingsCard title="Call flows" description="Chain greetings, menus and ring groups. BETA — read-only preview."><ol className="list-decimal space-y-1 pl-5 text-xs"><li>Play greeting</li><li>Ring Acquisitions rotation (20s)</li><li>No answer → voicemail</li></ol></SettingsCard>
+  return <SettingsCard title="Call flows" description="Chain greetings, menus and ring groups. BETA — read-only preview."><ol className="list-decimal space-y-1 pl-5 text-xs"><li>Play greeting</li><li>Ring Sales rotation (20s)</li><li>No answer → voicemail</li></ol></SettingsCard>
 }
 
 export function Trust() {

@@ -15,11 +15,11 @@ const redirects = { '/kpis': '/my-kpis', '/leo-chat': '/atlas-chat', '/settings/
 const paths = [...new Set([...allNavItems.map((i) => i.to), ...extra])]
 
 before(async () => {
-  server = spawn('npx', ['vite', 'preview', '--port', String(PORT), '--strictPort'], { stdio: 'ignore' })
+  server = spawn('npx', ['vite', 'preview', '--port', String(PORT), '--strictPort'], { stdio: 'ignore', detached: true })
   for (let i = 0; i < 60; i++) { try { if ((await fetch(BASE)).ok) break } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 500)) }
   browser = await chromium.launch({ channel: 'chrome' })
 })
-after(async () => { await browser?.close(); server?.kill() })
+after(async () => { await browser?.close(); if (server) process.kill(-server.pid) })
 
 async function visit(path) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })

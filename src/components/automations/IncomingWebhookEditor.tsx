@@ -33,7 +33,7 @@ export function IncomingWebhookEditor({ hook, onDeleted }: { hook: Webhook; onDe
       <SettingsCard title="Endpoint">
         <FormField label="Endpoint Name"><input aria-label="Endpoint name" value={hook.name} onChange={(e) => set({ name: e.target.value })} className={inputCls} /></FormField>
         <SegmentedField label="Status" value={hook.status} onChange={(status) => set({ status })} options={[{ value: 'draft', label: 'Draft' }, { value: 'active', label: 'Active' }, { value: 'paused', label: 'Paused' }]} hint={statusHelp[hook.status]} />
-        <RadioCardGroup label="What it does" value={hook.action} onChange={(action) => set({ action })} columns={3} options={[{ value: 'create', label: 'Create a lead' }, { value: 'add', label: 'Add to an existing lead' }, { value: 'dispo', label: 'Add to the Dispo Database' }]} />
+        <RadioCardGroup label="What it does" value={hook.action} onChange={(action) => set({ action })} columns={3} options={[{ value: 'create', label: 'Create a lead' }, { value: 'add', label: 'Add to an existing lead' }, { value: 'dispo', label: 'Add to the Operations Database' }]} />
         <FormField label="Webhook URL"><CopyField label="Webhook URL" value={hook.url} action={<button type="button" onClick={() => setRotate(true)} className="h-9 rounded-lg border border-line px-3 text-xs hover:bg-ink/10">Rotate URL</button>} /></FormField>
         <FormField label="Header key (optional)"><MaskedSecret label="header key" value={hook.header || 'demo-hdr-none'} showLabel="Show header key" /></FormField>
         <p className="text-xs text-muted">Where leads go: Vendor <b>{hook.vendor}</b> · Source <b>{hook.source}</b> · Lands in <b>{stageLabel(hook.landsIn)}</b></p>

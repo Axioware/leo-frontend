@@ -1,14 +1,14 @@
 import type { MsgTemplate, NoteTemplate, TaskTemplate } from '@/types/admin'
 
-export const desks = ['General', 'Acquisitions', 'Dispositions', 'Underwriter', 'TC', 'VA', 'Manager']
+export const desks = ['General', 'Sales', 'Operations', 'Underwriter', 'TC', 'VA', 'Manager']
 export const adminMergeFields = ['first_name', 'last_name', 'rep_first_name', 'company', 'property_address', 'offer_amount', 'appointment_time', 'phone']
 
 export const seedMsgTemplates = (): MsgTemplate[] => [
-  { id: 'mt1', name: 'Intro text', channel: 'sms', desk: 'Acquisitions', subject: '', body: "Hi {{first_name|there}}, this is {{rep_first_name|our team}} with {{company}}, just got your request about {{property_address}}. When's a good time for a quick call? Reply STOP to opt out.", attachment: null },
-  { id: 'mt2', name: 'No answer follow-up', channel: 'sms', desk: 'Acquisitions', subject: '', body: 'Hi {{first_name|there}}, I tried you earlier about {{property_address}}. Is today or tomorrow better? Reply STOP to opt out.', attachment: null },
-  { id: 'mt3', name: 'Offer ready', channel: 'sms', desk: 'Acquisitions', subject: '', body: 'Hi {{first_name|there}}, I have a number ready for {{property_address}}. Can we talk at {{appointment_time}}? Reply STOP to opt out.', attachment: null },
-  { id: 'mt4', name: 'Offer email', channel: 'email', desk: 'Acquisitions', subject: 'Your offer for {{property_address}}', body: 'Hi {{first_name|there}},\n\nThanks for talking with me. Our written offer for {{property_address}} is {{offer_amount}}.\n\n{{rep_first_name}}', attachment: null },
-  { id: 'mt5', name: 'Buyer update', channel: 'sms', desk: 'Dispositions', subject: '', body: 'New deal near you: {{property_address}}. Want the numbers? Reply STOP to opt out.', attachment: null },
+  { id: 'mt1', name: 'Intro text', channel: 'sms', desk: 'Sales', subject: '', body: "Hi {{first_name|there}}, this is {{rep_first_name|our team}} with {{company}}, just got your request about {{property_address}}. When's a good time for a quick call? Reply STOP to opt out.", attachment: null },
+  { id: 'mt2', name: 'No answer follow-up', channel: 'sms', desk: 'Sales', subject: '', body: 'Hi {{first_name|there}}, I tried you earlier about {{property_address}}. Is today or tomorrow better? Reply STOP to opt out.', attachment: null },
+  { id: 'mt3', name: 'Offer ready', channel: 'sms', desk: 'Sales', subject: '', body: 'Hi {{first_name|there}}, I have a number ready for {{property_address}}. Can we talk at {{appointment_time}}? Reply STOP to opt out.', attachment: null },
+  { id: 'mt4', name: 'Offer email', channel: 'email', desk: 'Sales', subject: 'Your offer for {{property_address}}', body: 'Hi {{first_name|there}},\n\nThanks for talking with me. Our written offer for {{property_address}} is {{offer_amount}}.\n\n{{rep_first_name}}', attachment: null },
+  { id: 'mt5', name: 'Buyer update', channel: 'sms', desk: 'Operations', subject: '', body: 'New deal near you: {{property_address}}. Want the numbers? Reply STOP to opt out.', attachment: null },
   { id: 'mt6', name: 'Closing reminder', channel: 'email', desk: 'TC', subject: 'Closing reminder', body: 'Hi {{first_name|there}}, a reminder that closing on {{property_address}} is coming up.', attachment: null },
 ]
 export const seedNoteTemplates = (): NoteTemplate[] => [

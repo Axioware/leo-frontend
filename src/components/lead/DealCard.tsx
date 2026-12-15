@@ -55,8 +55,8 @@ export function DealCard({ lead }: { lead: Lead }) {
 
   return (
     <CollapsibleCard title="Deal" icon={DollarSign} right={editing && <button type="button" onClick={save} className="h-7 rounded-md bg-brand-strong px-3 text-xs font-medium text-white">Save</button>}>
-      <section aria-label="Acquisitions" className="space-y-3">
-        <div className="flex items-center justify-between"><h3 className="text-eyebrow flex items-center">{bar}<span className="sr-only">marker</span>Acquisitions <span className="ml-2 normal-case tracking-normal text-ink">{personName(lead.ownerIds.acq, '—')}</span></h3><span className="flex gap-3"><button type="button" className={linkBtn} onClick={() => setEditing(true)}>Reorder</button>{edit}</span></div>
+      <section aria-label="Sales" className="space-y-3">
+        <div className="flex items-center justify-between"><h3 className="text-eyebrow flex items-center">{bar}<span className="sr-only">marker</span>Sales <span className="ml-2 normal-case tracking-normal text-ink">{personName(lead.ownerIds.acq, '—')}</span></h3><span className="flex gap-3"><button type="button" className={linkBtn} onClick={() => setEditing(true)}>Reorder</button>{edit}</span></div>
         <div className="grid gap-3 sm:grid-cols-3">
           <MoneyTile label="Under contract" value={m.contractPrice} sub={lead.dates.underContractOn ? `${format(lead.dates.underContractOn, 'MMM d, yyyy')} · ${lead.dealType ?? 'No deal type'}` : undefined} editor={editing ? field('contractPrice', 'Contract price') : undefined} />
           <MoneyTile label="Projected fee" value={m.projFee} info="The Under Contract projection, not a fee a buyer has accepted." editor={editing ? field('projFee', 'Projected fee') : undefined} />
@@ -75,8 +75,8 @@ export function DealCard({ lead }: { lead: Lead }) {
         {Object.values(errors).length > 0 && <p className="text-[11px] text-danger">Amounts must be 0 or more.</p>}
       </section>
 
-      <section aria-label="Dispositions" className="mt-6 space-y-3 border-t border-line pt-4">
-        <div className="flex items-center justify-between"><h3 className="text-eyebrow flex items-center"><span className="mr-2 inline-block size-2.5 rounded-sm bg-success" />Dispositions <span className="ml-2 normal-case tracking-normal text-ink">{personName(lead.ownerIds.dispo, '—')}</span></h3><span className="flex gap-3"><button type="button" className={linkBtn} onClick={() => setEditing(true)}>Reorder</button>{edit}</span></div>
+      <section aria-label="Operations" className="mt-6 space-y-3 border-t border-line pt-4">
+        <div className="flex items-center justify-between"><h3 className="text-eyebrow flex items-center"><span className="mr-2 inline-block size-2.5 rounded-sm bg-success" />Operations <span className="ml-2 normal-case tracking-normal text-ink">{personName(lead.ownerIds.dispo, '—')}</span></h3><span className="flex gap-3"><button type="button" className={linkBtn} onClick={() => setEditing(true)}>Reorder</button>{edit}</span></div>
         <div className="grid gap-3 sm:grid-cols-3">
           <MoneyTile label="Buyer price" value={m.buyerPrice} info="What the buyer pays." editor={editing ? field('buyerPrice', 'Buyer price') : undefined} />
           <MoneyTile label="Revenue" value={m.revenue} info="The assignment fee the buyer accepted." editor={editing ? field('revenue', 'Revenue') : undefined} />

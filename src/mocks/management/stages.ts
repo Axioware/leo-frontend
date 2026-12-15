@@ -4,7 +4,7 @@ export interface StageGroup {
 }
 
 export const acqStageGroups: StageGroup[] = [
-  { name: 'Active Leads', stages: ['New Leads', 'Discovery', 'Contact Made', 'Due Diligence', 'Offer Ready', 'Offers Made', 'Under Contract', 'Pre Dispo'] },
+  { name: 'Active Leads', stages: ['New Leads', 'Discovery', 'Contact Made', 'Due Diligence', 'Offer Ready', 'Offers Made', 'Under Contract', 'Pre Operations'] },
   { name: 'On Market', stages: ['On Market: New Leads', 'On Market: No Contact Made', 'On Market: Contact Made'] },
   { name: 'Cold Leads', stages: ['Unresponsive', 'Nurture', 'Responding', 'Resurfaced', 'Offer Made Cold'] },
   { name: 'Dead Leads', stages: ['Sold', 'Not Selling', 'Dead'] },
@@ -16,7 +16,7 @@ export const dispoStageGroups: StageGroup[] = [
     stages: [
       'Under Contract', 'Agent Needed', 'Found Agent', 'Agent Hired', 'Marketing / On Market', 'Evaluating Offers',
       'Accepted Offer / Pending Deposit', 'In Escrow', 'Contingent (Inspection)', 'Contingent (Loan)', 'Clear To Close',
-      'On Hold', 'Flip/Acquisition', 'Pending Price Adjustment', 'Cancel',
+      'On Hold', 'Flip/Sales', 'Pending Price Adjustment', 'Cancel',
     ],
   },
   { name: 'Canceled & Stuck', stages: ['Canceled', 'Stuck'] },

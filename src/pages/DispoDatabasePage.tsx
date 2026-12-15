@@ -65,7 +65,7 @@ export default function DispoDatabasePage() {
 
   return (
     <PageContainer>
-      <PageBand icon={Database} title="Dispo Database" subtitle={`${inCategory(contacts, 'buyers').length} buyers · ${inCategory(contacts, 'unknown').length} unknown`} actions={
+      <PageBand icon={Database} title="Operations Database" subtitle={`${inCategory(contacts, 'buyers').length} buyers · ${inCategory(contacts, 'unknown').length} unknown`} actions={
         <>
           <SimulatedBadge />
           <button type="button" onClick={() => setImportOpen(true)} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs hover:bg-ink/10"><Upload className="size-3.5" aria-hidden />Import CSV</button>

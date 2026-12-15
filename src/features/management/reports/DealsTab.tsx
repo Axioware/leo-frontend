@@ -25,7 +25,7 @@ export function DealsTab() {
 
   const cols: ReportColumn<Lead>[] = [
     { key: 'property', header: 'Property', cell: (l) => <div><div>{l.address}, {l.city}</div><div className="text-[10px] text-muted">{l.name}</div></div>, csv: (l) => l.address },
-    { key: 'dispo', header: 'Dispo', cell: (l) => personName(l.deal!.dispoRepId), csv: (l) => personName(l.deal!.dispoRepId) },
+    { key: 'dispo', header: 'Operations', cell: (l) => personName(l.deal!.dispoRepId), csv: (l) => personName(l.deal!.dispoRepId) },
     { key: 'tc', header: 'TC', cell: (l) => personName(l.deal!.tcId), csv: (l) => personName(l.deal!.tcId) },
     { key: 'stage', header: 'Stage', cell: (l) => l.deal!.stage, csv: (l) => l.deal!.stage },
     { key: 'process', header: 'Process', cell: (l) => <span className="text-muted">{l.deal!.dealType ?? '—'}</span>, csv: (l) => l.deal!.dealType ?? '' },
@@ -41,12 +41,12 @@ export function DealsTab() {
     <>
       <TabHeader title="Active Deals">
         <FilterSelect label="Sort deals by" value={sort} onChange={(e) => setSort(e.target.value as DealSort)}>
-          <option value="closing">Closing date</option><option value="stage">Stage</option><option value="dispo">Dispo rep</option><option value="price">Price</option>
+          <option value="closing">Closing date</option><option value="stage">Stage</option><option value="dispo">Operations rep</option><option value="price">Price</option>
         </FilterSelect>
         <button type="button" onClick={() => setAsc((a) => !a)} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs hover:bg-ink/10" aria-label={asc ? 'Ascending' : 'Descending'}>
           {asc ? <ArrowUp className="size-3.5" aria-hidden /> : <ArrowDown className="size-3.5" aria-hidden />}{asc ? 'Ascending' : 'Descending'}
         </button>
-        <MultiSelectPopover label="Whose" anyText="Anyone's deals" value={whose} onChange={setWhose} groups={[{ title: 'Dispositions', options: dispoReps.map((r) => ({ id: r.id, label: r.name })) }, { title: 'Acquisitions', options: acqReps.map((r) => ({ id: r.id, label: r.name })) }]} />
+        <MultiSelectPopover label="Whose" anyText="Anyone's deals" value={whose} onChange={setWhose} groups={[{ title: 'Operations', options: dispoReps.map((r) => ({ id: r.id, label: r.name })) }, { title: 'Sales', options: acqReps.map((r) => ({ id: r.id, label: r.name })) }]} />
       </TabHeader>
       {!q.data ? <Skeleton className="h-80 rounded-xl" /> : (
         <>

@@ -44,7 +44,7 @@ export function LeadsTab() {
       c('phone', 'Phone', (l) => l.phone),
       c('email', 'Email', (l) => l.email),
       c('scale', 'Motivation scale', (l) => l.motivation),
-      c('disposition', 'Disposition', (l) => l.stage),
+      c('disposition', 'Operations', (l) => l.stage),
       c('spread', 'Deal spread', (l) => (l.underMao ? formatCurrency(l.underMao) : '')),
       c('leadDate', 'Lead date', (l) => d(l.createdAt)),
       c('contact', 'Contact made date', (l) => d(l.contactedAt)),

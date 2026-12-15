@@ -56,7 +56,7 @@ export const pipelines: Pipeline[] = [
       { id: 'd-cont-loan', name: 'Contingent (Loan)', color: '#8b5cf6' },
       { id: 'd-ctc', name: 'Clear To Close', color: '#84cc16' },
       { id: 'd-hold', name: 'On Hold', color: '#64748b' },
-      { id: 'd-flip', name: 'Flip/Acquisition', color: '#ec4899' },
+      { id: 'd-flip', name: 'Flip/Sales', color: '#ec4899' },
       { id: 'd-price-adj', name: 'Pending Price Adjustment', color: '#f43f5e' },
     ],
   },
@@ -77,7 +77,7 @@ export const dispoDealStageIds = pipelines.find((p) => p.id === 'deals')!.stages
 export const ucStageIds = ['a-uc', 'd-uc']
 /** Stage ids that show up in an Under Contract column on either board. */
 export const isUcColumn = (stageId: string) => ucStageIds.includes(stageId)
-/** Leads whose stage is in the dispositions "Deals" pipeline also appear in the Acquisitions Under Contract column. */
+/** Leads whose stage is in the dispositions "Deals" pipeline also appear in the Sales Under Contract column. */
 export const stagesForColumn = (stageId: string): string[] =>
   stageId === 'a-uc' ? ['a-uc', ...dispoDealStageIds] : stageId === 'd-uc' ? ['d-uc', 'a-uc'] : [stageId]
 

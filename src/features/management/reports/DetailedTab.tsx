@@ -22,7 +22,7 @@ import { formatRangeLabel } from '@/lib/date-ranges'
 
 type Sub = 'acquisitions' | 'dispositions' | 'trends' | 'pipeline' | 'locations'
 const subTabs: { value: Sub; label: string }[] = [
-  { value: 'acquisitions', label: 'Acquisitions' }, { value: 'dispositions', label: 'Dispositions' }, { value: 'trends', label: 'Trends' },
+  { value: 'acquisitions', label: 'Sales' }, { value: 'dispositions', label: 'Operations' }, { value: 'trends', label: 'Trends' },
   { value: 'pipeline', label: 'Pipeline' }, { value: 'locations', label: 'Locations' },
 ]
 const descriptions: Record<Sub, string> = {
@@ -36,8 +36,8 @@ const COLORS = ['#60a5fa', '#22c55e', '#f59e0b', '#c084fc']
 
 function SheetSections({ kind, f, granularity }: { kind: 'acq' | 'dispo'; f: ReturnType<typeof useReportFilters>['filters']; granularity: Granularity }) {
   const dims: { title: string; dim: Dimension; first: string }[] = kind === 'acq'
-    ? [{ title: 'By acquisitions rep', dim: 'rep', first: 'Rep' }, { title: 'By team', dim: 'team', first: 'Team' }, { title: 'By channel', dim: 'channel', first: 'Channel' }, { title: 'By vendor', dim: 'vendor', first: 'Vendor' }]
-    : [{ title: 'By dispo rep', dim: 'dispo', first: 'Dispo rep' }, { title: 'By deal type', dim: 'dealType', first: 'Deal type' }, { title: 'By channel', dim: 'channel', first: 'Channel' }]
+    ? [{ title: 'By sales rep', dim: 'rep', first: 'Rep' }, { title: 'By team', dim: 'team', first: 'Team' }, { title: 'By channel', dim: 'channel', first: 'Channel' }, { title: 'By vendor', dim: 'vendor', first: 'Vendor' }]
+    : [{ title: 'By operations rep', dim: 'dispo', first: 'Operations rep' }, { title: 'By deal type', dim: 'dealType', first: 'Deal type' }, { title: 'By channel', dim: 'channel', first: 'Channel' }]
   const q = useManagementQuery(['detailed', kind, JSON.stringify([f.range.start, f.range.end, f.mode, f.channels, f.vendors, f.teams, f.reps, f.cameInBy]), granularity], (d) => ({
     company: buildRows(d, f, 'overall'),
     periods: buildPeriodRows(d, f, granularity),

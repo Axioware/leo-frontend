@@ -38,7 +38,7 @@ export function TeamNotes({ lead }: { lead: Lead }) {
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-orange-500/20 px-3 py-2">
           <span className="text-[10px] text-muted">Enter posts · @ a teammate or team</span>
-          <select aria-label="Audience" value={audience} onChange={(e) => setAudience(e.target.value)} className="ml-auto h-8 rounded-md border border-line bg-paper px-2 text-xs">{['Everyone', 'Acquisitions', 'Dispositions', 'Managers'].map((a) => <option key={a}>{a}</option>)}</select>
+          <select aria-label="Audience" value={audience} onChange={(e) => setAudience(e.target.value)} className="ml-auto h-8 rounded-md border border-line bg-paper px-2 text-xs">{['Everyone', 'Sales', 'Operations', 'Managers'].map((a) => <option key={a}>{a}</option>)}</select>
           <Popover><PopoverTrigger className="h-8 rounded-md border border-line px-2 text-xs">Templates</PopoverTrigger><PopoverContent align="end" className="w-56 gap-0 border border-line bg-surface p-1">{messageTemplates.map((t) => <button key={t.id} type="button" onClick={() => setText(t.body)} className="rounded-md px-2 py-1.5 text-left text-xs hover:bg-ink/5">{t.name}</button>)}</PopoverContent></Popover>
           <button type="button" disabled={!text.trim()} onClick={() => { addNote(lead.id, { text: text.trim(), authorId: 'alex', audience }); setText('') }} className="h-8 rounded-md bg-orange-500 px-3 text-xs font-semibold text-white disabled:opacity-50">Post note</button>
         </div>

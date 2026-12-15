@@ -7,7 +7,7 @@ import type { PhoneNumber } from '@/types/admin'
 export function RoutingDialog({ n, onSave, onClose }: { n: PhoneNumber; onSave: (p: PhoneNumber) => void; onClose: () => void }) {
   const members = useTeamStore((s) => s.members)
   const [d, setD] = useState(n)
-  const sel = (label: string, k: 'ringsFirst' | 'then') => <label className="block space-y-1 text-xs"><span className="text-eyebrow">{label}</span><select aria-label={label} value={d[k]} onChange={(e) => setD({ ...d, [k]: e.target.value })} className="h-9 w-full rounded-lg border border-line bg-paper px-2">{['Nobody', 'Voicemail', 'Acquisitions rotation', 'Bot', ...members.map((m) => m.name)].map((o) => <option key={o}>{o}</option>)}</select></label>
+  const sel = (label: string, k: 'ringsFirst' | 'then') => <label className="block space-y-1 text-xs"><span className="text-eyebrow">{label}</span><select aria-label={label} value={d[k]} onChange={(e) => setD({ ...d, [k]: e.target.value })} className="h-9 w-full rounded-lg border border-line bg-paper px-2">{['Nobody', 'Voicemail', 'Sales rotation', 'Bot', ...members.map((m) => m.name)].map((o) => <option key={o}>{o}</option>)}</select></label>
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
       <DialogContent className="sm:max-w-md"><DialogTitle>Edit routing · {n.number}</DialogTitle>

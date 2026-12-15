@@ -39,7 +39,7 @@ export function DistributionPanel() {
       <DndContext collisionDetection={closestCenter} onDragEnd={onEnd}><SortableContext items={d.order} strategy={verticalListSortingStrategy}><ul className="overflow-hidden rounded-xl border border-line">{d.order.map((id) => <Row key={id} id={id} name={name(id)} d={d} set={set} />)}</ul></SortableContext></DndContext>
       {d.mode === 'weighted' && <p role={bad ? 'alert' : 'status'} className={`text-xs ${bad ? 'text-danger' : 'text-success'}`}>Weights total {total}%{bad ? ' — they must add up to 100%.' : ' ✓'}</p>}
       <div className="flex flex-wrap gap-6 text-xs"><label className="flex items-center gap-2"><Switch checked={d.smart} onChange={(smart) => set({ smart })} label="Smart distribution" />Smart distribution</label><label className="flex items-center gap-2"><Switch checked={d.teamsRR} onChange={(teamsRR) => set({ teamsRR })} label="Teams round-robin" />Teams round-robin</label></div>
-      <div className="grid gap-3 sm:grid-cols-3">{pick('underwriter', 'Default underwriter')}{pick('dispo', 'Default dispositions')}{pick('tc', 'Default TC')}</div>
+      <div className="grid gap-3 sm:grid-cols-3">{pick('underwriter', 'Default underwriter')}{pick('dispo', 'Default operations')}{pick('tc', 'Default TC')}</div>
       <SaveBar dirty={JSON.stringify(d) !== JSON.stringify(saved)} disabled={bad} onSave={() => apply(d)} />
     </div>
   )

@@ -72,7 +72,7 @@ export function BoardPage({ board, title, noun }: BoardPageProps) {
   const tabs = boardPipes.map((p) => ({ id: p.id, name: p.name, count: leadsInPipeline(leads, p).length }))
   const total = boardLeads(leads, board)
 
-  // Dispositions header stats.
+  // Operations header stats.
   const stats = useMemo(() => {
     if (board !== 'dispo') return null
     const deals = leads.filter((l) => !l.archived && pipelines.find((p) => p.id === 'deals')!.stages.some((s) => s.id === l.stageId))

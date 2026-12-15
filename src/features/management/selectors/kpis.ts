@@ -79,7 +79,7 @@ export function selectKpis(data: Dataset, range: DateRange, repId: string, goals
   const sum = (k: 'calls' | 'dials' | 'talkSec' | 'voicemails' | 'texts' | 'emails') => days.reduce((s, a) => s + a[k], 0)
   const measured = sets.contacted.filter((l) => l.firstTouchMin != null)
 
-  // Team place: inverse percentile of contracts in range among acquisitions reps.
+  // Team place: inverse percentile of contracts in range among sales reps.
   const counts = acqReps.map((r) => ({ id: r.id, c: computeSets(attributeFilter(data.leads, { ...f, reps: [r.id] }), f).contracts.length }))
   const sorted = [...counts].sort((a, b) => b.c - a.c)
   const rank = sorted.findIndex((x) => x.id === repId) + 1

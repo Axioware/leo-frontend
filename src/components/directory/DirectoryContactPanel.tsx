@@ -26,7 +26,7 @@ export function DirectoryContactPanel({ contact, onClose }: { contact: Directory
             <dl>{kv('Markets', contact.buyBox.markets.join(', '))}{kv('Price range', `${formatMoney(contact.buyBox.minPrice)} – ${formatMoney(contact.buyBox.maxPrice)}`)}{kv('Types', contact.buyBox.types.join(', '))}</dl>
             <h3 className="text-eyebrow mt-4 mb-1">Deal history</h3>
             <ul className="space-y-1 text-xs text-muted">{Array.from({ length: Math.min(3, contact.deals) }, (_, i) => <li key={i}>{100 + i * 31} Example Street · {i === 0 ? 'Closed' : 'Offer sent'} (fake)</li>)}{contact.deals === 0 && <li>No deals yet.</li>}</ul>
-            <button type="button" onClick={() => toast('Buyers in the Dispo Database are already available in Buyer Blast.')} className="mt-4 h-9 w-full rounded-lg bg-brand-strong text-xs font-medium text-white">Add to Buyer Blast</button>
+            <button type="button" onClick={() => toast('Buyers in the Operations Database are already available in Buyer Blast.')} className="mt-4 h-9 w-full rounded-lg bg-brand-strong text-xs font-medium text-white">Add to Buyer Blast</button>
           </>
         )}
       </div>

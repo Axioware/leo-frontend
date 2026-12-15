@@ -36,8 +36,8 @@ export const personById = (id: string | null | undefined): Person | undefined =>
 export const personName = (id: string | null | undefined, fallback = 'Unclaimed') => personById(id)?.name ?? fallback
 
 export const roleLabels: Record<Role, string> = {
-  acq: 'Acquisitions',
-  dispo: 'Dispositions',
+  acq: 'Sales',
+  dispo: 'Operations',
   tc: 'Transaction Coordinator',
   manager: 'Manager',
 }

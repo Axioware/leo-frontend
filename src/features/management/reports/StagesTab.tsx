@@ -55,8 +55,8 @@ export function StagesTab() {
       </TabHeader>
       {!leads ? <Skeleton className="h-96 rounded-xl" /> : (
         <>
-          <Board title="Acquisitions" total={leads.length} groups={acqStageGroups} leadsFor={acqOf} />
-          <Board title="Dispositions" total={deals.length} groups={dispoStageGroups} leadsFor={dispoOf} />
+          <Board title="Sales" total={leads.length} groups={acqStageGroups} leadsFor={acqOf} />
+          <Board title="Operations" total={deals.length} groups={dispoStageGroups} leadsFor={dispoOf} />
         </>
       )}
     </>

@@ -75,7 +75,7 @@ export function generateCrmLeads(seed = 424242): Lead[] {
       if (dispoSide) {
         const dispo = pick(dispoReps)
         timeline.push({ id: `${id}_e3`, kind: 'system', at: stageEnteredAt + 60_000, text: `An automation moved the lead to Under Contract on Under Contract.`, variant: 'automation', category: 'bot' })
-        timeline.push({ id: `${id}_e4`, kind: 'system', at: stageEnteredAt + 120_000, text: `${dispo.name} became the dispo rep.`, variant: 'person', category: 'role' })
+        timeline.push({ id: `${id}_e4`, kind: 'system', at: stageEnteredAt + 120_000, text: `${dispo.name} became the operations rep.`, variant: 'person', category: 'role' })
       }
 
       const hasConvo = !empty && n % 7 === 0

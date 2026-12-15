@@ -25,7 +25,7 @@ export function StageAutomationsView() {
   return (
     <div className="space-y-4">
       {(['acq', 'dispo'] as const).map((side) => (
-        <div key={side} className="flex flex-wrap items-center gap-2"><span className="text-eyebrow w-24">{side === 'acq' ? 'Acquisitions' : 'Dispositions'}</span>
+        <div key={side} className="flex flex-wrap items-center gap-2"><span className="text-eyebrow w-24">{side === 'acq' ? 'Sales' : 'Operations'}</span>
           {boardList.filter((b) => b.board === side).map((b) => <button key={b.id} type="button" aria-pressed={boardId === b.id} onClick={() => setBoardId(b.id)} className={cn('inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs', boardId === b.id ? 'bg-brand-strong text-white' : 'border border-line text-muted hover:text-ink')}>{b.name}<span className="rounded-full bg-white/15 px-1.5 text-[10px]">{b.stages.reduce((n, s) => n + count(s.id), 0)}</span></button>)}</div>
       ))}
       <h2 className="text-sm font-semibold">{board.name} · {board.stages.length} columns · {total} automation{total === 1 ? '' : 's'}</h2>

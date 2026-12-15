@@ -5,7 +5,7 @@ const D = 86_400_000
 const now = DEMO_NOW.getTime()
 const pn = (id: string, number: string, label: string, group: PhoneNumber['group'], vendor: string, first: string, then = 'Voicemail'): PhoneNumber => ({ id, number, label, group, vendor, ringsFirst: first, then, ringSeconds: 20, voicemailAfter: 45, records: true, greeting: 'Default' })
 export const seedNumbers = (): PhoneNumber[] => [
-  pn('line-leads', '(949) 555-0143', 'Property Leads', 'vendor', 'LeadStream', 'Acquisitions rotation'), pn('line-rei', '(949) 555-0145', 'REI Transfer', 'vendor', 'HomeSignal', 'Acquisitions rotation'),
+  pn('line-leads', '(949) 555-0143', 'Property Leads', 'vendor', 'LeadStream', 'Sales rotation'), pn('line-rei', '(949) 555-0145', 'REI Transfer', 'vendor', 'HomeSignal', 'Sales rotation'),
   pn('line-bot', '(949) 555-0144', 'Bot, Drip & Dialer line', 'bot', '', 'Bot'), pn('line-blake', '(949) 555-0142', "Blake's line", 'member', '', 'Blake Foster'),
   ...['Jordan Hayes', 'Priya Nair', 'Marcus Lee', 'Alex Morgan', 'Sam Carter', 'Riley Quinn', 'Morgan Ellis'].map((n, i) => pn(`pn${i}`, `(949) 555-01${50 + i}`, `${n.split(' ')[0]}'s line`, 'member', '', n)),
   pn('pn_parked', '(949) 555-0199', 'Old marketing line', 'parked', '', 'Nobody'),

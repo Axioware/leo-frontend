@@ -22,7 +22,7 @@ export function StatusBar({ lead }: { lead: Lead }) {
         <button type="button" aria-label="Bot" aria-pressed={lead.botOn} onClick={() => toggleBot(lead.id)} className={cn('ml-1 flex size-8 items-center justify-center rounded-lg border border-line', lead.botOn ? 'bg-brand/15 text-brand' : 'text-muted hover:text-ink')}><Bot className="size-4" aria-hidden /></button>
       </div>
       <div className="flex shrink-0 items-center gap-1 border-l border-line pl-3">
-        {([['acq', 'ACQ'], ['dispo', 'DISPO'], ['tc', 'TC'], ['underwriter', 'Underwriter'], ['manager', 'Manager']] as const).map(([r, l]) => <AssignSlot key={r} role={r} label={l} personId={lead.ownerIds[r]} onAssign={(role, id) => setOwner(lead.id, role, id)} />)}
+        {([['acq', 'SALES'], ['dispo', 'OPERATIONS'], ['tc', 'TC'], ['underwriter', 'Underwriter'], ['manager', 'Manager']] as const).map(([r, l]) => <AssignSlot key={r} role={r} label={l} personId={lead.ownerIds[r]} onAssign={(role, id) => setOwner(lead.id, role, id)} />)}
       </div>
     </Card>
   )

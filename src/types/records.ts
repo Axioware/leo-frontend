@@ -57,5 +57,5 @@ export interface DirectoryContact {
 /* ------------------------------ Chat / SOPs ------------------------------ */
 export interface ChatMessage { id: string; role: 'user' | 'assistant'; text: string; at: number; sopId?: string; vote?: 'up' | 'down' }
 export interface ChatThread { id: string; title: string; messages: ChatMessage[]; sharedWithMe: boolean; updatedAt: number }
-export type SopCategory = 'Acquisitions' | 'Dispositions' | 'Transaction Coordination' | 'Marketing' | 'Onboarding' | 'Compliance'
+export type SopCategory = 'Sales' | 'Operations' | 'Transaction Coordination' | 'Marketing' | 'Onboarding' | 'Compliance'
 export interface Sop { id: string; title: string; category: SopCategory; updatedAt: number; body: string; usedByAtlas: boolean }

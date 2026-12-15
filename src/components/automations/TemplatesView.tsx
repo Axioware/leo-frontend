@@ -81,7 +81,7 @@ function TaskForm() {
         <FormField label="Title"><input aria-label="Task title" value={v.title} onChange={(e) => set({ title: e.target.value })} className={inputCls} /></FormField>
         <div className="grid gap-3 sm:grid-cols-3"><FormField label="Due in"><input type="number" min={0} aria-label="Due value" value={v.dueValue} onChange={(e) => set({ dueValue: Number(e.target.value) })} className={inputCls} /></FormField>
           <FormField label="Unit"><select aria-label="Due unit" value={v.dueUnit} onChange={(e) => set({ dueUnit: e.target.value as TaskTemplate['dueUnit'] })} className={inputCls}><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option></select></FormField>
-          <FormField label="Assignee rule"><select aria-label="Assignee rule" value={v.assignee} onChange={(e) => set({ assignee: e.target.value })} className={inputCls}>{['Lead owner', 'Acquisitions', 'Dispositions', 'TC', 'Manager'].map((a) => <option key={a}>{a}</option>)}</select></FormField></div>
+          <FormField label="Assignee rule"><select aria-label="Assignee rule" value={v.assignee} onChange={(e) => set({ assignee: e.target.value })} className={inputCls}>{['Lead owner', 'Sales', 'Operations', 'TC', 'Manager'].map((a) => <option key={a}>{a}</option>)}</select></FormField></div>
         <FormField label="Notes"><textarea aria-label="Notes" rows={2} value={v.notes} onChange={(e) => set({ notes: e.target.value })} className="w-full resize-none rounded-lg border border-line bg-paper p-2.5 text-xs" /></FormField>
       </SettingsCard></div>
   )

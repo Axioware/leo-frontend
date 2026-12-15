@@ -34,7 +34,7 @@ export function MembersPanel() {
   const [step, setStep] = useState(0)
   const [email, setEmail] = useState('')
   const [access, setAccess] = useState<AccessLevel>('user')
-  const [role, setRole] = useState('Acquisitions')
+  const [role, setRole] = useState('Sales')
   const full = members.length + invites.length >= seats
   const valid = /^\S+@\S+\.\S+$/.test(email)
   return (

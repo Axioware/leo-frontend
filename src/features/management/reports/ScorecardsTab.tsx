@@ -65,17 +65,17 @@ export function ScorecardsTab() {
 
   return (
     <>
-      <TabHeader title="Scorecards" description="A scorecard for each acquisitions rep, with a vs goal column for every goal set in Goals." />
+      <TabHeader title="Scorecards" description="A scorecard for each sales rep, with a vs goal column for every goal set in Goals." />
       <div className="flex flex-wrap items-center gap-3">
         <SegmentedControl<Mode> label="Timing" value={rf.filters.mode} onChange={(mode) => rf.patch({ mode })} options={[{ value: 'happened', label: 'When it happened' }, { value: 'arrived', label: 'When the lead arrived' }]} />
         <SegmentedControl<Gran> label="Granularity" value={gran} onChange={setGran} options={[{ value: 'total', label: 'Total' }, { value: 'daily', label: 'Daily' }, { value: 'weekly', label: 'Weekly' }, { value: 'monthly', label: 'Monthly' }]} />
         <DateRangeSelect value={rf.rangeValue} onChange={rf.setRangeValue} />
       </div>
-      <SubTabs label="Scorecard role" value={role} onChange={setRole} tabs={[{ value: 'acquisitions', label: 'Acquisitions' }, { value: 'dispositions', label: 'Dispositions' }]} />
+      <SubTabs label="Scorecard role" value={role} onChange={setRole} tabs={[{ value: 'acquisitions', label: 'Sales' }, { value: 'dispositions', label: 'Operations' }]} />
       <div className="flex flex-wrap gap-2"><ReportChips filters={rf.filters} onChange={rf.patch} /></div>
       <p className="text-[11px] text-muted">A vs goal column appears for every number with a goal, and leaves when its goal is cleared. Set them in <Link to="/reports?s=goals" className="text-brand hover:underline">Reports → Goals</Link>.</p>
       {role === 'acquisitions' ? (
-        <SectionCard title="Rep scorecards" description="One sheet per acquisitions rep, a row per period, against their own goals or Everyone's. Quarter rows add up the periods above them." bodyClassName="space-y-8 px-0 py-4">
+        <SectionCard title="Rep scorecards" description="One sheet per sales rep, a row per period, against their own goals or Everyone's. Quarter rows add up the periods above them." bodyClassName="space-y-8 px-0 py-4">
           {!q.data ? <Skeleton className="m-5 h-64" /> : q.data.map((sc) => {
             const ltc = resolveGoal(goals, 'ltcNet', sc.repId)
             const own = goals.ltcNet?.perRep[sc.repId] != null
@@ -89,9 +89,9 @@ export function ScorecardsTab() {
           })}
         </SectionCard>
       ) : (
-        // TODO: dispo scorecards (per-period sheets) were not specified in detail; shows each dispo rep's total for the range.
-        <SectionCard title="Dispo scorecards" bodyClassName="px-0 py-4">
-          {dq.data ? <MetricTable rows={dq.data} columns={dispoColumns} firstHeader="Dispo rep" presets={dispoPresets} csvName="scorecard-dispo" /> : <Skeleton className="m-5 h-48" />}
+        // TODO: dispo scorecards (per-period sheets) were not specified in detail; shows each operations rep's total for the range.
+        <SectionCard title="Operations scorecards" bodyClassName="px-0 py-4">
+          {dq.data ? <MetricTable rows={dq.data} columns={dispoColumns} firstHeader="Operations rep" presets={dispoPresets} csvName="scorecard-dispo" /> : <Skeleton className="m-5 h-48" />}
         </SectionCard>
       )}
     </>

@@ -17,7 +17,7 @@ export function fillValue(lead: Lead | undefined, key: string): string {
     case 'purchase_price': return money(lead.money.contractPrice ?? lead.money.lastOffer)
     case 'closing_date': return lead.dates.closes ? format(lead.dates.closes, 'MMMM d, yyyy') : ''
     case 'earnest_money': return lead.buyerEmd ? money(lead.buyerEmd) : '$1,000'
-    case 'buyer_name': return 'Northwind Acquisitions LLC'
+    case 'buyer_name': return 'Northwind Sales LLC'
     case 'assignment_fee': return money(lead.money.projFee)
     case 'title_company': return lead.titleCompany ?? ''
     case 'today_date': return format(new Date(2026, 11, 2), 'MMMM d, yyyy')

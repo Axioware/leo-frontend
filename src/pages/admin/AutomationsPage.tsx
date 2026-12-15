@@ -22,7 +22,7 @@ const subtitles: Record<Tab, string> = {
   overview: 'A quick read on everything that runs on its own',
   templates: 'Drips, AI follow-up, and reusable templates', drips: 'Timed follow-up, pick the board and stage that starts each campaign, enrollment is automatic',
   pipelines: "What each column sets off, what happens when a card waits, and which columns the reports count", 'lead-filtering': "What Atlas checks about a new lead's property, and where the lead goes when a check fires",
-  webhooks: 'Where your landers, zaps, vendors and dispo platforms POST', webforms: 'Build a form, share its link, and every fill becomes a lead', 'api-keys': 'Let another system read and update this workspace',
+  webhooks: 'Where your landers, zaps, vendors and operations platforms POST', webforms: 'Build a form, share its link, and every fill becomes a lead', 'api-keys': 'Let another system read and update this workspace',
 }
 
 export default function AutomationsPage() {
@@ -36,7 +36,7 @@ export default function AutomationsPage() {
   const tab = raw as Tab
   const subs: Partial<Record<Tab, SubNavItem[]>> = {
     templates: [{ id: 'messages', title: 'Messages', subtitle: 'SMS and email templates', right: String(msg) }, { id: 'notes', title: 'Note templates', subtitle: 'Prompts for call notes', right: String(notes) }, { id: 'tasks', title: 'Task templates', subtitle: 'Reusable to-dos', right: String(tasks) }],
-    pipelines: [{ id: 'followup', title: 'Seller follow-up' }, { id: 'stages', title: 'Stage automations' }, { id: 'time-rules', title: 'Time-based rules' }, { id: 'pre-dispo', title: 'Pre-dispo hold', right: 'Off' }, { id: 'metrics', title: 'Reporting Metrics' }],
+    pipelines: [{ id: 'followup', title: 'Seller follow-up' }, { id: 'stages', title: 'Stage automations' }, { id: 'time-rules', title: 'Time-based rules' }, { id: 'pre-dispo', title: 'Pre-operations hold', right: 'Off' }, { id: 'metrics', title: 'Reporting Metrics' }],
   }
   const items = subs[tab]
   const sub = params.get('s') ?? items?.[0].id ?? ''

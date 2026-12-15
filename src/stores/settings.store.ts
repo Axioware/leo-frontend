@@ -8,7 +8,7 @@ export interface BusinessValues {
   street: string; city: string; state: string; zip: string; repFirst: string; repLast: string; repEmail: string; repPhone: string; repTitle: string; repPosition: string
 }
 export const defaultBusiness: BusinessValues = {
-  legalName: 'Northwind Acquisitions LLC', dba: 'Atlas Homes', ein: '00-0000000', type: 'LLC', website: 'https://atlas-homes.example.invalid', complianceEmail: 'compliance@example.invalid', hosted: true,
+  legalName: 'Northwind Sales LLC', dba: 'Atlas Homes', ein: '00-0000000', type: 'LLC', website: 'https://atlas-homes.example.invalid', complianceEmail: 'compliance@example.invalid', hosted: true,
   privacy: 'https://atlas-homes.example.invalid/privacy', terms: 'https://atlas-homes.example.invalid/terms', smsTerms: 'https://atlas-homes.example.invalid/sms', leadForm: 'https://atlas-homes.example.invalid/sell',
   street: '100 Example Street', city: 'Springfield', state: 'TX', zip: '00000', repFirst: 'Alex', repLast: 'Morgan', repEmail: 'alex@example.invalid', repPhone: '(555) 010-0100', repTitle: 'Owner', repPosition: 'Owner',
 }

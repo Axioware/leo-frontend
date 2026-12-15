@@ -17,10 +17,10 @@ export const fakeLines = [{ id: 'line1', number: '(555) 010-0100' }, { id: 'line
 
 export const defaultSections: CustomSection[] = [
   { id: 'main', name: '', marker: null },
-  { id: 'dispo', name: 'DISPO', marker: '#3b82f6' },
+  { id: 'dispo', name: 'OPERATIONS', marker: '#3b82f6' },
 ]
 export const defaultFieldDefs: CustomFieldDef[] = [
-  { id: 'dealScore', label: 'Deal Score (acq rep)', type: 'number', section: 'main' },
+  { id: 'dealScore', label: 'Deal Score (sales rep)', type: 'number', section: 'main' },
   { id: 'timelineToSell', label: 'Timeline to sell', type: 'select', options: ['ASAP', '30 days', '60 days', '90+ days'], section: 'main' },
   { id: 'askingPrice', label: 'Asking price', type: 'currency', section: 'main', info: "What the seller said they want." },
   { id: 'condition', label: 'Property condition', type: 'select', options: ['Good', 'Fair', 'Poor', 'Needs full rehab'], section: 'main' },
@@ -28,10 +28,10 @@ export const defaultFieldDefs: CustomFieldDef[] = [
   { id: 'listedRealtor', label: 'Listed with a realtor', type: 'yesno', section: 'main' },
   { id: 'totalLiens', label: 'Total Liens (incl mortgage)', type: 'currency', section: 'main' },
   { id: 'sellerDecision', label: 'Estimated Seller Decision', type: 'date', section: 'main' },
-  { id: 'nextStepAcq', label: 'Next Step Acq', type: 'select', options: ['Call back', 'Send offer', 'Schedule walkthrough', 'Wait'], section: 'main' },
+  { id: 'nextStepAcq', label: 'Next Step Sales', type: 'select', options: ['Call back', 'Send offer', 'Schedule walkthrough', 'Wait'], section: 'main' },
   { id: 'followUp', label: 'Follow Up', type: 'date', section: 'main' },
   { id: 'novationMao', label: 'Novation MAO', type: 'currency', section: 'main', info: 'Changes are tracked; use "show the changes".' },
-  { id: 'dispoDecision', label: 'Dispo Decision', type: 'select', options: ['Assign', 'Novate', 'Hold'], section: 'dispo' },
+  { id: 'dispoDecision', label: 'Operations Decision', type: 'select', options: ['Assign', 'Novate', 'Hold'], section: 'dispo' },
   { id: 'inspection', label: 'Inspection', type: 'select', options: ['Not scheduled', 'Scheduled', 'Done'], section: 'dispo' },
   { id: 'occupancy', label: 'Occupancy', type: 'select', options: ['Owner', 'Tenant', 'Vacant'], section: 'dispo' },
   { id: 'cashAdvance', label: 'Cash Advance', type: 'currency', section: 'dispo' },

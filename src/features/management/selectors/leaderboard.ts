@@ -10,8 +10,8 @@ export type RoleFilter = string // 'everyone' | 'role:acq' | 'role:dispo' | 'rol
 
 export const roleFilterOptions = (): { value: string; label: string }[] => [
   { value: 'everyone', label: 'Everyone' },
-  { value: 'role:acq', label: 'Acquisitions' },
-  { value: 'role:dispo', label: 'Dispositions' },
+  { value: 'role:acq', label: 'Sales' },
+  { value: 'role:dispo', label: 'Operations' },
   { value: 'role:tc', label: 'Transaction Coordinator' },
   { value: 'role:manager', label: 'Manager' },
   ...people.map((p) => ({ value: `person:${p.id}`, label: p.name })),

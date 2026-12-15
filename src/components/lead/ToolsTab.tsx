@@ -13,7 +13,7 @@ import type { Lead } from '@/types/crm'
 
 const subs = [
   { id: 'team', label: 'Team', icon: StickyNote }, { id: 'ai', label: 'AI', icon: Sparkles }, { id: 'appts', label: 'Appts', icon: CalendarDays },
-  { id: 'tasks', label: 'Tasks', icon: CheckSquare }, { id: 'chat', label: `Ask ${brand.assistantName}`, icon: Bot }, { id: 'triage', label: 'Dispo Triage', icon: Users },
+  { id: 'tasks', label: 'Tasks', icon: CheckSquare }, { id: 'chat', label: `Ask ${brand.assistantName}`, icon: Bot }, { id: 'triage', label: 'Operations Triage', icon: Users },
 ] as const
 
 export function ToolsTab({ lead }: { lead: Lead }) {

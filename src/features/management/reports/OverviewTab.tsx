@@ -67,7 +67,7 @@ export function OverviewTab() {
             {showMorning && <p className="mt-3 text-xs leading-relaxed text-muted">{o.morning.summary}</p>}
           </div>
 
-          <SectionCard title="Acquisitions" icon={Star}>
+          <SectionCard title="Sales" icon={Star}>
             <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]">
               <div className="rounded-xl border border-line bg-paper/40 p-4">
                 <div className="mb-3 flex items-center justify-between"><span className="text-eyebrow">Funnel</span><PeriodChip>This week</PeriodChip></div>
@@ -89,7 +89,7 @@ export function OverviewTab() {
             </div>
           </SectionCard>
 
-          <SectionCard title="Dispositions" icon={Handshake}>
+          <SectionCard title="Operations" icon={Handshake}>
             <div className="grid gap-3 md:grid-cols-3">
               <div className="rounded-xl border border-line bg-paper/40 p-4"><div className="mb-2 flex justify-between"><span className="text-eyebrow">Sold</span><PeriodChip>This week</PeriodChip></div><div className="font-numerals !text-[34px] text-success">{formatCurrency(o.sold.profit)}</div><p className="text-[11px] text-muted">Profit · Avg {o.sold.avg ? formatCurrency(o.sold.avg) : '—'}</p></div>
               <div className="rounded-xl border border-line bg-paper/40 p-4"><div className="mb-2 flex justify-between"><span className="text-eyebrow">Closed</span><PeriodChip>This week</PeriodChip></div><div className="font-numerals !text-[34px]">{formatCurrency(o.closed.profit)}</div><p className="text-[11px] text-muted">Profit · Revenue {formatCurrency(o.closed.revenue)} · Avg {o.closed.avg ? formatCurrency(o.closed.avg) : '—'}</p></div>

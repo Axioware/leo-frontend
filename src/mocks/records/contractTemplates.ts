@@ -9,7 +9,7 @@ export const kindLabels: Record<ContractKind, string> = {
   purchase: 'Purchase agreement', assignment: 'Assignment', addendum: 'Addendum', novation: 'Novation', creative: 'Creative', indemnification: 'Indemnification', invoice: 'Invoice',
 }
 export const roleOptions = ['Your company, the buyer', 'The end buyer', 'The realtor', 'The title company', 'The attorney']
-export const seedFolders: ContractFolder[] = [{ id: 'fo1', name: 'Acquisitions' }, { id: 'fo2', name: 'Dispositions' }, { id: 'fo3', name: 'Archive (empty)' }]
+export const seedFolders: ContractFolder[] = [{ id: 'fo1', name: 'Sales' }, { id: 'fo2', name: 'Operations' }, { id: 'fo3', name: 'Archive (empty)' }]
 
 const t = (p: Partial<ContractTemplate> & Pick<ContractTemplate, 'id' | 'name' | 'kind'>): ContractTemplate => ({
   folderId: 'fo1', fileName: `${p.name.replace(/\s+/g, '-').toLowerCase()}.pdf`, pages: 3, fileNameTemplate: `${p.name} - {property_full_address}`, sellerName: '', maxSellers: 1, extraRoles: ['Your company, the buyer'],

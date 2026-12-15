@@ -59,8 +59,8 @@ function Footnotes() {
   return (
     <div className="grid gap-x-8 gap-y-3 text-[10.5px] leading-relaxed text-muted-2 md:grid-cols-2">
       <p><span className={h}>Lead → contract bands (net leads per contract), around a 1:20 goal. </span>Elite under 1:13 · Great 1:13–1:17 · Good 1:17–1:20 · OK 1:20–1:23 · Poor 1:23–1:27 · Bad 1:27+. Lower is better; other goals reuse the same offsets.</p>
-      <p><span className={h}>Pacing. </span>Pace target = goal × days elapsed ÷ days in the period. Half a contract either side reads as on pace. A rep's goal is the monthly team target divided by the number of acquisitions seats.</p>
-      <p><span className={h}>Team place. </span>The ring fills the inverse of the percentile among acquisitions reps: top 25% green, 26–70% amber, below that red.</p>
+      <p><span className={h}>Pacing. </span>Pace target = goal × days elapsed ÷ days in the period. Half a contract either side reads as on pace. A rep's goal is the monthly team target divided by the number of sales seats.</p>
+      <p><span className={h}>Team place. </span>The ring fills the inverse of the percentile among sales reps: top 25% green, 26–70% amber, below that red.</p>
       <p><span className={h}>Balances. </span>In Escrow, Revenue In Escrow, cash deals and novation counts are what is on the desk right now, so they ignore the date range.</p>
     </div>
   )

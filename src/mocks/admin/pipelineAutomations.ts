@@ -27,10 +27,10 @@ export const stageAutomationKinds = [
   { kind: 'drip', title: 'Start a drip campaign', hint: 'Set on this column under Seller follow-up.' }, { kind: 'own', title: 'Move one of Atlas\'s own here', hint: 'Pick a built-in automation to land on this column.' },
 ]
 export const metricDefs = [
-  { key: 'contacted', group: 'Acquisitions', title: 'Contacted', def: 'A lead that has had a real conversation.' }, { key: 'qualified', group: 'Acquisitions', title: 'Qualified', def: 'A motivated seller who fits your buy box.' },
-  { key: 'comped', group: 'Acquisitions', title: 'Comped', def: 'Numbers are run and an offer is ready.' }, { key: 'offers', group: 'Acquisitions', title: 'Offers', def: 'An offer has been presented.' }, { key: 'contracts', group: 'Acquisitions', title: 'Contracts', def: 'A signed purchase contract.' },
-  { key: 'escrow', group: 'Dispositions', title: 'In Escrow', def: 'A buyer is under contract with title.' }, { key: 'closed', group: 'Dispositions', title: 'Closed', def: 'The deal has closed.' }, { key: 'cancelled', group: 'Dispositions', title: 'Cancelled', def: 'The deal fell apart.' },
-  { key: 'stuck', group: 'Dispositions', title: 'Stuck', def: 'The deal is waiting on something.' }, { key: 'market', group: 'Dispositions', title: 'On the market', def: 'The deal is being marketed to buyers.' },
+  { key: 'contacted', group: 'Sales', title: 'Contacted', def: 'A lead that has had a real conversation.' }, { key: 'qualified', group: 'Sales', title: 'Qualified', def: 'A motivated seller who fits your buy box.' },
+  { key: 'comped', group: 'Sales', title: 'Comped', def: 'Numbers are run and an offer is ready.' }, { key: 'offers', group: 'Sales', title: 'Offers', def: 'An offer has been presented.' }, { key: 'contracts', group: 'Sales', title: 'Contracts', def: 'A signed purchase contract.' },
+  { key: 'escrow', group: 'Operations', title: 'In Escrow', def: 'A buyer is under contract with title.' }, { key: 'closed', group: 'Operations', title: 'Closed', def: 'The deal has closed.' }, { key: 'cancelled', group: 'Operations', title: 'Cancelled', def: 'The deal fell apart.' },
+  { key: 'stuck', group: 'Operations', title: 'Stuck', def: 'The deal is waiting on something.' }, { key: 'market', group: 'Operations', title: 'On the market', def: 'The deal is being marketed to buyers.' },
 ]
 export const seedMetrics = (): Record<string, string[]> => ({ contacted: ['a-contact'], qualified: ['a-dd'], comped: ['a-offer-ready'], offers: ['a-offers'], contracts: ['a-uc'], escrow: ['d-escrow'], closed: ['z-closed'], cancelled: ['k-canceled'], stuck: ['k-stuck'], market: ['d-marketing'] })
 

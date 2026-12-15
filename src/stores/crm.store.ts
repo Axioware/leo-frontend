@@ -11,7 +11,7 @@ import type {
 } from '@/types/crm'
 
 const uid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 9)}`
-const roleNames: Record<OwnerRole, string> = { acq: 'acquisitions rep', dispo: 'dispo rep', tc: 'transaction coordinator', underwriter: 'underwriter', manager: 'manager' }
+const roleNames: Record<OwnerRole, string> = { acq: 'sales rep', dispo: 'operations rep', tc: 'transaction coordinator', underwriter: 'underwriter', manager: 'manager' }
 
 export const sysEvent = (text: string, variant: EventVariant = 'neutral', category: EventCategory = 'other'): TimelineItem => ({ id: uid('ev'), kind: 'system', at: demoNow(), text, variant, category })
 

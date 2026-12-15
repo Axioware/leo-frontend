@@ -60,7 +60,7 @@ export function DispoTriage({ lead }: { lead: Lead }) {
   const total = Object.values(lead.triage).reduce((s, a) => s + a.length, 0)
   return (
     <div className="space-y-4">
-      <p className="text-xs text-muted">Dispo's working list, buyers, agents, showings and offers on this deal, each in the furthest stage they've reached, and anyone who passed under Not interested. Everyone from here is saved to the Database, not attached to the deal.</p>
+      <p className="text-xs text-muted">Operations' working list, buyers, agents, showings and offers on this deal, each in the furthest stage they've reached, and anyone who passed under Not interested. Everyone from here is saved to the Database, not attached to the deal.</p>
       {total === 0 && <div className="rounded-xl border border-dashed border-line p-4 text-xs text-muted">Nobody pinned yet. Working buyers, interviewing listing agents, or comparing title companies? Add them to a stage below so dispo has the shortlist.</div>}
       <p className="text-eyebrow">People</p>
       <Group lead={lead} group="buyers" addable /><Group lead={lead} group="agents" addable />

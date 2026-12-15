@@ -35,7 +35,7 @@ export const ImportStepBodies: Record<number, (p: P) => ReactNode> = {
   },
   2: ({ s, set }) => <Pick><label className="block space-y-1"><span className="text-eyebrow">Vendor</span><select aria-label="Vendor" className={sel} value={s.vendor} onChange={(e) => set({ vendor: e.target.value })}><option>None</option>{vendors.map((v) => <option key={v.name}>{v.name}</option>)}</select></label></Pick>,
   3: ({ s, set }) => <Pick><Radio label="Date created" value={s.dates} onChange={(dates) => set({ dates })} options={[{ v: 'now', l: 'Use today' }, { v: 'column', l: 'Use a date column in my file' }, { v: 'spread', l: 'Spread over the last 30 days' }]} /></Pick>,
-  4: ({ s, set }) => <Pick><Radio label="Assign reps" value={s.reps} onChange={(reps) => set({ reps })} options={[{ v: 'round', l: 'Round robin across acquisitions reps' }, { v: 'one', l: 'Pick one rep' }]} />
+  4: ({ s, set }) => <Pick><Radio label="Assign reps" value={s.reps} onChange={(reps) => set({ reps })} options={[{ v: 'round', l: 'Round robin across sales reps' }, { v: 'one', l: 'Pick one rep' }]} />
     {s.reps === 'one' && <select aria-label="Rep" className={sel} value={s.repId} onChange={(e) => set({ repId: e.target.value })}>{acqReps.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select>}</Pick>,
   5: ({ s, set }) => <Pick><Radio label="Tasks to start" value={s.tasks} onChange={(tasks) => set({ tasks })} options={[{ v: 'none', l: 'No tasks' }, { v: 'followup', l: 'A follow-up call tomorrow' }]} /></Pick>,
   6: ({ s, set }) => (

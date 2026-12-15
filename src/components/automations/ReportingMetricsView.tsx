@@ -13,7 +13,7 @@ export function ReportingMetricsView() {
   return (
     <div className="space-y-4">
       <p className="text-xs text-muted">Which columns count as each milestone in the reports. (Stored locally; the demo reports keep their own definitions.)</p>
-      {['Acquisitions', 'Dispositions'].map((g) => (
+      {['Sales', 'Operations'].map((g) => (
         <SettingsCard key={g} title={g}>
           {metricDefs.filter((m) => m.group === g).map((m) => (
             <div key={m.key} className="flex flex-wrap items-center gap-3 border-b border-line py-2 text-xs last:border-0">

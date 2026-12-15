@@ -60,12 +60,12 @@ export function GoalsTab() {
   const groups = [...new Set(goalDefs.map((g) => g.group))]
   return (
     <>
-      <TabHeader title="Goals" description="What each acquisitions rep is measured against on My KPIs and the Scorecards." />
-      <SubTabs label="Goal role" value={role} onChange={setRole} tabs={[{ value: 'acquisitions', label: 'Acquisitions' }, { value: 'dispositions', label: 'Dispositions' }]} />
-      {role === 'dispositions' ? <Card className="text-xs text-muted">Dispositions goals aren't tracked in this demo. Acquisitions goals feed My KPIs and the Scorecards.</Card> : (
+      <TabHeader title="Goals" description="What each sales rep is measured against on My KPIs and the Scorecards." />
+      <SubTabs label="Goal role" value={role} onChange={setRole} tabs={[{ value: 'acquisitions', label: 'Sales' }, { value: 'dispositions', label: 'Operations' }]} />
+      {role === 'dispositions' ? <Card className="text-xs text-muted">Operations goals aren't tracked in this demo. Sales goals feed My KPIs and the Scorecards.</Card> : (
         <form onSubmit={onSave} className="space-y-4">
           <Card>
-            <h3 className="text-sm font-semibold">Acquisitions goals from December 2026 on</h3>
+            <h3 className="text-sm font-semibold">Sales goals from December 2026 on</h3>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted">
               <li>A goal is a monthly number; a week's goal is a quarter of the month's.</li>
               <li>An average or ratio is the same goal every week.</li>

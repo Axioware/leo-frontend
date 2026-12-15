@@ -80,7 +80,7 @@ function reply(q: string, lead: Lead): string {
   const stage = stageById(lead.stageId)?.name
   const pipe = pipelineOfStage(lead.stageId)?.name
   if (/last talk|offer/i.test(q)) return `The last contact with ${lead.name} was ${lastTouch(lead)}. ${lead.money.lastOffer ? `The last offer was ${formatMoney(lead.money.lastOffer)}.` : 'No offer has been made yet.'}`
-  if (/stage|who is on/i.test(q)) return `${lead.name} is in ${stage} (${pipe}). Acquisitions: ${personName(lead.ownerIds.acq, 'unassigned')}. Dispo: ${personName(lead.ownerIds.dispo, 'unassigned')}. TC: ${personName(lead.ownerIds.tc, 'unassigned')}.`
+  if (/stage|who is on/i.test(q)) return `${lead.name} is in ${stage} (${pipe}). Sales: ${personName(lead.ownerIds.acq, 'unassigned')}. Operations: ${personName(lead.ownerIds.dispo, 'unassigned')}. TC: ${personName(lead.ownerIds.tc, 'unassigned')}.`
   if (/contract/i.test(q)) return 'Open the Deal tab, scroll to Files → Contracts and choose Generate document. In this demo it creates a draft only; nothing is sent.'
   return `I can read this lead's data. For example: ${lead.name}, ${leadFullAddress(lead)}, asking ${formatMoney(lead.money.asking)}, ${lead.tasks.filter((t) => !t.done).length} open task(s), added ${format(lead.createdAt, 'MMM d')}. (Canned demo reply.)`
 }
