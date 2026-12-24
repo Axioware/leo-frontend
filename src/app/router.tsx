@@ -1,5 +1,5 @@
 import { Navigate, createBrowserRouter, type RouteObject } from 'react-router-dom'
-import { AppShell } from '@/components/layout/AppShell'
+import { RequireAuth } from '@/app/RequireAuth'
 import { PlaceholderPage } from '@/components/page/PlaceholderPage'
 import { allNavItems } from '@/config/nav.config'
 import ActivityPage from '@/pages/ActivityPage'
@@ -26,6 +26,8 @@ import SetupPage from '@/pages/admin/SetupPage'
 import PipelinePage from '@/pages/PipelinePage'
 import TransactionsPage from '@/pages/TransactionsPage'
 import LeadDetailPage from '@/pages/LeadDetailPage'
+import LoginPage from '@/pages/LoginPage'
+import WorkspacesPage from '@/pages/WorkspacesPage'
 import { NotFound } from '@/pages/NotFound'
 import { DesignPage } from '@/pages/dev/DesignPage'
 
@@ -61,8 +63,12 @@ const pageRoutes: RouteObject[] = allNavItems.map(({ to, label, icon }) => ({
 }))
 
 export const router = createBrowserRouter([
+  // Public: sign-in and workspace choice. In demo mode (no backend) both redirect into the app.
+  { path: '/login', element: <LoginPage /> },
+  { path: '/workspaces', element: <WorkspacesPage /> },
   {
-    element: <AppShell />,
+    // The app shell, behind sign-in when a backend is configured (RequireAuth).
+    element: <RequireAuth />,
     children: [
       { index: true, element: <Navigate to="/leaderboard" replace /> },
       ...pageRoutes,
