@@ -10,12 +10,14 @@ interface DateRangeSelectProps {
   onChange: (value: RangeValue) => void
   variant?: 'standard' | 'activity'
   label?: string
+  /** What relative presets resolve against. Demo screens use the demo clock (the default). */
+  now?: Date
 }
 
-export function DateRangeSelect({ value, onChange, variant = 'standard', label = 'Date range' }: DateRangeSelectProps) {
+export function DateRangeSelect({ value, onChange, variant = 'standard', label = 'Date range', now = DEMO_NOW }: DateRangeSelectProps) {
   const [open, setOpen] = useState(false)
   const presets = variant === 'activity' ? activityPresets : standardPresets
-  const resolved = resolveRangeValue(value)
+  const resolved = resolveRangeValue(value, now)
   const [draft, setDraft] = useState<PickerRange | undefined>({ from: resolved.start, to: resolved.end })
 
   const onSelect = (preset: RangePreset) => {
@@ -48,7 +50,7 @@ export function DateRangeSelect({ value, onChange, variant = 'standard', label =
           <PopoverContent align="end" className="w-auto border border-line bg-surface p-3">
             <DayPicker
               mode="range" numberOfMonths={2} defaultMonth={resolved.start} selected={draft} onSelect={setDraft}
-              endMonth={new Date(DEMO_NOW.getFullYear() + 1, 11)}
+              endMonth={new Date(now.getFullYear() + 1, 11)}
               onDayClick={() => undefined}
             />
             <div className="flex justify-end gap-2 pt-2">

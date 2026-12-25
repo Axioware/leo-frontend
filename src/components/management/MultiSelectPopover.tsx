@@ -21,10 +21,12 @@ interface MultiSelectPopoverProps {
   anyText: string
   /** Accent-tinted text even when nothing is selected (Leaderboard chip). */
   accent?: boolean
+  /** Shown in place of the options (loading, empty or failed option lists). */
+  status?: React.ReactNode
 }
 
 /** Pill button ("+ Channel") that opens a searchable checkbox list. */
-export function MultiSelectPopover({ label, groups, value, onChange, anyText, accent }: MultiSelectPopoverProps) {
+export function MultiSelectPopover({ label, groups, value, onChange, anyText, accent, status }: MultiSelectPopoverProps) {
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id])
@@ -48,7 +50,8 @@ export function MultiSelectPopover({ label, groups, value, onChange, anyText, ac
           <input aria-label={`Search ${label}`} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${label.toLowerCase()}…`} className="h-9 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-2" />
         </div>
         <div className="max-h-[280px] overflow-y-auto py-1">
-          {groups.map((g) => {
+          {status}
+          {!status && groups.map((g) => {
             const opts = g.options.filter((o) => !q || `${o.label} ${o.sub ?? ''}`.toLowerCase().includes(q))
             if (!opts.length) return null
             return (

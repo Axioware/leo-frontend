@@ -22,7 +22,8 @@ const call = <T>(method: Method, path: string, body?: unknown, signal?: AbortSig
 
 /**
  * Authenticated JSON requests. Paths are relative to `/api/v1` and start with `/`.
- * Not used by CRM screens yet: they still read mock data (F0a).
+ * In API mode the Sales and Operations boards read through it: services/api/boards.ts takes
+ * `apiClient.get` as its GET function (D2.1). Other CRM screens still read mock data.
  */
 export const apiClient = {
   get: <T>(path: string, signal?: AbortSignal) => call<T>('GET', path, undefined, signal),

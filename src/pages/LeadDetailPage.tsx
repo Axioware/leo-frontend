@@ -1,5 +1,5 @@
 import { tabScrollRef } from '@/lib/tabScroll'
-import { useParams, useSearchParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ConversationTab } from '@/components/lead/ConversationTab'
 import { DealTab } from '@/components/lead/DealTab'
 import { LeadHeader } from '@/components/lead/LeadHeader'
@@ -8,12 +8,38 @@ import { ToolsTab } from '@/components/lead/ToolsTab'
 import { PageContainer } from '@/components/page/PageContainer'
 import { EmptyState } from '@/components/ui-shared/EmptyState'
 import { openTasks } from '@/lib/crm'
+import { env } from '@/lib/env'
 import { useCrmStore } from '@/stores/crm.store'
 import { cn } from '@/lib/utils'
 
 const tabs = [{ id: 'deal', label: 'Deal' }, { id: 'conversation', label: 'Conversation' }, { id: 'tools', label: 'Tools' }] as const
 
+/**
+ * /leads/:id. With a backend configured (API mode) lead details are not connected yet, so the demo
+ * lead store is never read and no demo lead is shown. Without one, the demo page, unchanged.
+ */
 export default function LeadDetailPage() {
+  return env.authEnabled ? <LeadDetailNotConnected /> : <DemoLeadDetailPage />
+}
+
+const backLink = 'inline-flex h-9 items-center rounded-lg border border-line bg-surface px-4 text-xs hover:bg-ink/10 focus-visible:outline-1 focus-visible:outline-brand'
+
+function LeadDetailNotConnected() {
+  return (
+    <PageContainer>
+      <div role="status" className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+        <h1 className="text-page-title">Lead detail isn't connected yet</h1>
+        <p className="max-w-md text-xs text-muted">Lead details will open here once they're connected to the server. The boards show your current leads and deals.</p>
+        <div className="flex gap-2">
+          <Link to="/pipeline" className={backLink}>Back to Sales</Link>
+          <Link to="/transactions" className={backLink}>Back to Operations</Link>
+        </div>
+      </div>
+    </PageContainer>
+  )
+}
+
+function DemoLeadDetailPage() {
   const { id } = useParams()
   const lead = useCrmStore((s) => s.leads.find((l) => l.id === id))
   const [params, setParams] = useSearchParams()

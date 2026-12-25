@@ -70,3 +70,17 @@ test('account menu links resolve', async () => {
   }
   await page.close()
 })
+
+test('demo mode: the existing lead detail still renders, and a board card still opens it', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  await page.goto(`${BASE}/leads/ld_0001`, { waitUntil: 'networkidle' })
+  await page.getByRole('tablist', { name: 'Lead sections' }).waitFor()
+  for (const name of [/^Deal$/, /^Conversation$/, /^Tools/]) assert.equal(await page.getByRole('tab', { name }).count(), 1) // Tools may carry a task badge
+  assert.doesNotMatch(await page.locator('#content').innerText(), /isn't connected yet/)
+
+  await page.goto(`${BASE}/pipeline`, { waitUntil: 'networkidle' })
+  await page.locator('[aria-roledescription="sortable"] h3').first().click() // the address, clear of the card's own buttons
+  await page.waitForURL((u) => u.pathname.startsWith('/leads/ld_'))
+  await page.getByRole('tablist', { name: 'Lead sections' }).waitFor()
+  await page.close()
+})
