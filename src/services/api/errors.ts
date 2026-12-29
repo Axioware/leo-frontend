@@ -1,10 +1,12 @@
 /**
- * The backend answers errors as `{detail, code}`, plus `fields` (validation) and `current_version`
- * (version conflicts). `ApiError` keeps only those, never the request, its headers or its body,
+ * The backend answers errors as `{detail, code}`, plus `fields` (validation), `current_version`
+ * (version conflicts) and `gate` (a refused stage move: `{key, requires}`). `ApiError` keeps only those, never the request, its headers or its body,
  * so a token can never end up in an error message or a log.
  *
  * Relative imports only (no `@/` alias): this module is also loaded by the Node test runner.
  */
+import type { MoveGate } from '../../types/api/lead.ts'
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -12,11 +14,13 @@ export class ApiError extends Error {
   readonly fields?: Record<string, unknown>
   readonly currentVersion?: number
   readonly retryAfter?: number
+  /** A refused stage move's gate (409 move_form_unavailable / pre_operation_hold_off); absent otherwise. */
+  readonly gate?: MoveGate
 
   constructor(
     message: string,
     status = 0,
-    extra: { code?: string; fields?: Record<string, unknown>; currentVersion?: number; retryAfter?: number } = {},
+    extra: { code?: string; fields?: Record<string, unknown>; currentVersion?: number; retryAfter?: number; gate?: MoveGate } = {},
   ) {
     super(message)
     this.name = 'ApiError'
@@ -26,7 +30,16 @@ export class ApiError extends Error {
     this.fields = extra.fields
     this.currentVersion = extra.currentVersion
     this.retryAfter = extra.retryAfter
+    this.gate = extra.gate
   }
+}
+
+/** `{key, requires}` exactly as the backend shapes it (a string key and a list of strings), else undefined. */
+function gateOf(value: unknown): MoveGate | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { key, requires } = value as Record<string, unknown>
+  if (typeof key !== 'string' || !Array.isArray(requires) || !requires.every((r) => typeof r === 'string')) return undefined
+  return { key, requires: [...requires] }
 }
 
 const FALLBACK: Record<number, string> = {
@@ -54,6 +67,7 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
     fields: data.fields && typeof data.fields === 'object' ? (data.fields as Record<string, unknown>) : undefined,
     currentVersion: typeof data.current_version === 'number' ? data.current_version : undefined,
     retryAfter: Number.isFinite(retry) && retry > 0 ? retry : undefined,
+    gate: gateOf(data.gate),
   })
 }
 

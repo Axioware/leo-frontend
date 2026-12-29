@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpDown, Phone } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiBoardFilters, type TagOptions } from '@/components/crm/ApiBoardFilters'
-import { ApiKanbanBoard } from '@/components/crm/ApiKanbanBoard'
+import { ApiKanbanBoard, type ApiBoardMoves } from '@/components/crm/ApiKanbanBoard'
 import { pillTrigger } from '@/components/crm/BoardControls'
 import { BoardPageSkeleton } from '@/components/crm/BoardSkeleton'
 import { PageBand } from '@/components/page/PageBand'
@@ -11,7 +11,11 @@ import { PageContainer } from '@/components/page/PageContainer'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { adaptBoardCards, supportedCardFields, type BoardCardModel } from '@/lib/board-adapter'
 import {
-  canLoadMore, columnsFor, emptyBoardPaging, isCancelled, pageCancelled, pageErrorOf, pageFailed, pageLoaded, pageStarted, pagingGeneration, pagingOf,
+  applyMoveOverlay, confirmMove, dropDecision, markUnresolved, moveOutcomeMessage, rollbackMove, runMove, settleOverlay, startMove,
+  type MoveAttempt, type MoveEffects, type MoveOverlay,
+} from '@/lib/board-moves'
+import {
+  canLoadMore, columnCards, columnsFor, emptyBoardPaging, isCancelled, pageCancelled, pageErrorOf, pageFailed, pageLoaded, pageStarted, pagingGeneration, pagingOf,
   updateColumn, type BoardPagingState,
 } from '@/lib/board-pagination'
 import {
@@ -20,11 +24,15 @@ import {
 import { BoardQueryError, boardFilterKey } from '@/lib/board-query'
 import { resolveRangeValue, type RangePreset, type RangeValue } from '@/lib/date-ranges'
 import { boardKeys, boardNoun, boardsOfKind, buildBoardModel, classifyBoardFailure, demoBoardOf, selectBoard, shouldRetryBoardRead, type BoardColumnModel, type BoardModel } from '@/lib/board-view'
+import type { BoardCardModel as Card } from '@/lib/board-adapter'
+import { useCan } from '@/hooks/useCan'
 import { cn } from '@/lib/utils'
 import { apiClient } from '@/services/api/client'
 import { fetchBoardView, fetchColumnPage, fetchHandoffPage, listBoards, listTags } from '@/services/api/boards'
 import { useAuthStore } from '@/stores/auth.store'
+import { moveReconciler, overlayOf, useBoardMovesStore } from '@/stores/boardMoves.store'
 import { useBoardPrefs } from '@/stores/boardPrefs.store'
+import { useUiStore } from '@/stores/ui.store'
 import type { BoardKind, BoardListItem } from '@/types/api/board'
 
 interface ApiBoardPageProps { kind: BoardKind; title: string }
@@ -59,8 +67,11 @@ function Tabs({ boards, model, activeId, onSelect }: { boards: BoardListItem[]; 
 /**
  * The Sales or Operations board in API mode (a backend is configured). Data comes only from the
  * D2.0 endpoints through the app's one session; a failed request shows an error, never demo data.
- * Read-only: moves, reordering, column editing, tab dragging, saved filters, Channel / Vendor,
- * table view, New Lead and financial totals are not offered. Search, Temp, Date lead created and
+ * Stage moves (D2.2): a member with leads.edit drags a card to another stage column of the board;
+ * the move is shown at once from an overlay kept apart from the server data, sent once, and the
+ * board views are fetched again afterwards (see lib/board-moves.ts). Not offered: reordering,
+ * moves to another board, column editing, tab dragging, saved filters, Channel / Vendor,
+ * table view, New Lead and financial totals. Search, Temp, Date lead created and
  * Tags go to the server (D2.1d); like the demo board, they live in this page's state, so they stay
  * while switching tabs and start empty on another page. Each column, and the hand-off, pages on its
  * own with Load more.
@@ -69,6 +80,12 @@ export function ApiBoardPage({ kind, title }: ApiBoardPageProps) {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const companyId = useAuthStore((s) => s.context?.company.id ?? null)
+  const membershipId = useAuthStore((s) => s.context?.membership.id ?? null)
+  const queryClient = useQueryClient()
+  // Moves are offered to members with leads.edit (display only: the server enforces it) unless the
+  // server already refused one with 403 in this session.
+  const canEdit = useCan('leads.edit')
+  const movesDenied = useBoardMovesStore((s) => (membershipId ? s.deniedMemberships[membershipId] === true : false))
   const demoBoard = demoBoardOf(kind)
   const cardFields = useBoardPrefs((s) => s.boards[demoBoard].cardFields)
   const handoffFolded = useBoardPrefs((s) => s.boards[demoBoard].ucFolded)
@@ -196,6 +213,81 @@ export function ApiBoardPage({ kind, title }: ApiBoardPageProps) {
       .finally(() => { if (inFlight.current.get(key) === controller) inFlight.current.delete(key) })
   }
 
+  // Stage moves in progress (D2.2). The overlay lives next to the server data, never inside the
+  // query cache, in a module store (stores/boardMoves.store.ts) keyed by company: it outlives this
+  // page, so a move still in flight when the page unmounts is still shown and locked when a board
+  // page mounts again. Store updates are synchronous: the drop handler checks getState(), so a
+  // second drop of a moving card can never send a second request, even before React re-renders.
+  const overlay = useBoardMovesStore((s) => overlayOf(s, companyId))
+  // A fresh overview of this board settles the moves it already includes: from then on the server's
+  // columns, counts and cursors show them, and those leads can be moved again.
+  const settledBoard = model?.boardId ?? null
+  const overviewAt = viewQuery.dataUpdatedAt
+  useEffect(() => {
+    if (settledBoard && companyId) useBoardMovesStore.getState().updateOverlay(companyId, (o) => settleOverlay(o, settledBoard, overviewAt))
+  }, [companyId, settledBoard, overviewAt])
+
+  // The whole move runs inside the mutation function: answer, overlay, refresh and message happen
+  // even if this page is no longer on screen; an unresolved outcome is handed to the tab's move
+  // reconciler, which keeps reading the lead (never the POST) until it is established. The POST is
+  // never aborted and never sent twice; refreshing invalidates every board view of the company, and
+  // the query client coalesces the refreshes of several moves. networkMode 'always': an offline
+  // browser fails the POST at once (then reconciled as an unknown outcome) instead of pausing the
+  // mutation and sending it later on reconnect.
+  const moveMutation = useMutation({
+    networkMode: 'always',
+    mutationFn: async ({ attempt, targetName }: { attempt: MoveAttempt; targetName: string }) => {
+      const update = (change: (o: MoveOverlay) => MoveOverlay) => useBoardMovesStore.getState().updateOverlay(attempt.companyId, change)
+      const fx: MoveEffects = {
+        post: apiClient.post,
+        get: apiClient.get,
+        confirmed: (version, stageId) => update((o) => confirmMove(o, attempt.leadId, version, Date.now(), stageId)),
+        rolledBack: () => update((o) => rollbackMove(o, attempt.leadId)),
+        unresolved: () => update((o) => markUnresolved(o, attempt.leadId, Date.now())),
+        refreshViews: () => void queryClient.invalidateQueries({ queryKey: boardKeys.views(attempt.companyId) }),
+        refreshBoards: () => void queryClient.invalidateQueries({ queryKey: boardKeys.list(attempt.companyId) }),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      }
+      const outcome = await runMove(attempt, fx)
+      if (outcome.kind === 'refused' && outcome.failure.disableDragging && membershipId) useBoardMovesStore.getState().denyMoves(membershipId)
+      useUiStore.getState().showToast(moveOutcomeMessage(outcome, targetName))
+      if (outcome.kind === 'unresolved') {
+        // Established outcomes are always reported; a still-unknown one when asked (Check again)
+        // or when the automatic reads have run out.
+        moveReconciler.track(attempt, fx, (later, { manual, exhausted }) => {
+          if (later.kind !== 'unresolved' || manual || exhausted) useUiStore.getState().showToast(moveOutcomeMessage(later, targetName))
+        })
+      }
+      return outcome
+    },
+  })
+  const startCardMove = (card: Card, from: BoardColumnModel, to: BoardColumnModel) => {
+    if (!model || !companyId || !generation || !canEdit || movesDenied) return
+    const decision = dropDecision(from, to)
+    if (!decision.ok) return
+    let started = false
+    useBoardMovesStore.getState().updateOverlay(companyId, (o) => {
+      const next = startMove(o, { leadId: card.id, boardId: model.boardId, generation, fromColumnId: from.id, toColumnId: to.id, card })
+      started = next !== null
+      return next ?? o
+    })
+    if (!started) return // this lead is already moving (or its move is unresolved): nothing is sent
+    moveMutation.mutate({
+      attempt: { companyId, leadId: card.id, boardId: model.boardId, fromStageId: from.id, toStageId: decision.stageId, expectedVersion: card.version },
+      targetName: to.name,
+    })
+  }
+  const shown = model
+    ? applyMoveOverlay(model.columns.map((c) => {
+      const p = pagingOf(c, columnPaging[c.id])
+      return { id: c.id, kind: c.kind, key: c.key, name: c.name, count: c.count, cards: columnCards(c, p), hasMore: p.cursor !== null }
+    }), overlay, { boardId: model.boardId, generation })
+    : null
+  const checkAgain = (card: Card) => { if (companyId) void moveReconciler.checkNow(companyId, card.id) }
+  const moves: ApiBoardMoves | undefined = canEdit && !movesDenied && shown
+    ? { pending: shown.pending, unresolved: shown.unresolved, onMove: startCardMove, onCheckAgain: checkAgain }
+    : undefined
+
   const openBoard = (id: string) => setParams((p) => { p.set('board', id); return p })
   const own = boardsQuery.data ? boardsOfKind(boardsQuery.data, kind) : []
   const noun = (n: number) => boardNoun(kind, n)
@@ -234,7 +326,7 @@ export function ApiBoardPage({ kind, title }: ApiBoardPageProps) {
         ) : <p role="status" className="px-6 pb-2 text-xs text-muted">No {noun(0)} on this board yet.</p>)}
         <ApiKanbanBoard
           boardName={model.boardName} columns={model.columns} fields={fields} onOpen={setOpened} now={viewQuery.dataUpdatedAt}
-          paging={columnPaging} onLoadMore={loadMore} onReloadBoard={() => void viewQuery.refetch()}
+          paging={columnPaging} shown={shown?.columns} moves={moves} onLoadMore={loadMore} onReloadBoard={() => void viewQuery.refetch()}
           handoffFolded={handoffFolded} onToggleHandoff={() => setPrefs(demoBoard, { ucFolded: !handoffFolded })}
         />
       </>

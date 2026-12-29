@@ -84,3 +84,27 @@ test('demo mode: the existing lead detail still renders, and a board card still 
   await page.getByRole('tablist', { name: 'Lead sections' }).waitFor()
   await page.close()
 })
+
+test('demo mode: a board card still moves locally with the store, a Moved toast and Undo; no API requests', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  const remote = []
+  page.on('request', (req) => { if (!req.url().startsWith(BASE)) remote.push(`${req.method()} ${req.url()}`) })
+  await page.goto(`${BASE}/pipeline`, { waitUntil: 'networkidle' })
+  const card = page.locator('[role="list"] section [aria-roledescription="sortable"]').first()
+  await card.waitFor()
+  const before = await page.evaluate(() => localStorage.getItem('crm-store'))
+  const from = await card.boundingBox()
+  const to = await page.locator('[role="list"] section').nth(1).boundingBox()
+  await page.mouse.move(from.x + from.width / 2, from.y + 15)
+  await page.mouse.down()
+  await page.mouse.move(from.x + from.width / 2 + 12, from.y + 15, { steps: 3 })
+  await page.mouse.move(to.x + to.width / 2, to.y + 80, { steps: 15 })
+  await page.mouse.up()
+  const toast = page.locator('div.fixed[aria-live="polite"]')
+  await toast.getByText(/^Moved to /).waitFor()
+  assert.equal(await toast.getByRole('button', { name: 'Undo' }).count(), 1, 'the demo move keeps its Undo')
+  await page.waitForTimeout(400) // the persisted store writes after the move
+  assert.notEqual(await page.evaluate(() => localStorage.getItem('crm-store')), before, 'the move went through the local demo store')
+  assert.deepEqual(remote, [], 'demo mode never calls an API')
+  await page.close()
+})

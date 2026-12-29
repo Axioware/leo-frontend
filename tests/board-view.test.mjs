@@ -186,3 +186,14 @@ test('nouns follow the board kind', () => {
   assert.equal(boardNoun('operations', 0), 'deals')
   assert.equal(boardNoun('operations', 1), 'deal')
 })
+
+// --- D2.2b: keys kept for stage moves -----------------------------------------------------------
+
+test('the model keeps the server\'s board key and kind and each stage column\'s key; the hand-off has none', () => {
+  const m = buildBoardModel(VIEW)
+  assert.equal(m.boardKey, 'active_leads')
+  assert.equal(m.boardKind, 'sales')
+  assert.deepEqual(m.columns.map((c) => [c.id, c.key]), [['st-new', 'new_leads'], ['st-disc', 'discovery'], ['st-pre', 'under_contract_pre_operation'], ['handoff', null]])
+  assert.deepEqual(boardKeys.views('c1'), ['board', 'c1', 'view'])
+  assert.deepEqual(boardKeys.view('c1', 'b1').slice(0, 3), boardKeys.views('c1'), 'every board view sits under the views prefix')
+})

@@ -100,6 +100,8 @@ const VIEWS = {
 }
 
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, content-type, accept', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' }
+/** The member's permissions as GET /companies/{id}/me/ reports them (default: view only, so no moves). */
+const VIEW_ONLY = { 'leads.view': 'all' }
 
 const TAG_A = 'aaaaaaaa-0000-4000-8000-00000000000a'
 const TAG_B = 'aaaaaaaa-0000-4000-8000-00000000000b'
@@ -111,7 +113,13 @@ const TAGS = [tagItem(TAG_A, 'Motivated'), tagItem(TAG_B, 'Probate')]
  * override (errors, delays, filtered answers); `onTags(n)` overrides the tag list.
  */
 async function openApp(opts = {}) {
-  const state = { calls: [], viewCalls: [], pageCalls: [], tagCalls: 0, aborted: [], unexpected: [], boards: opts.boards ?? BOARDS, views: opts.views ?? VIEWS, onView: opts.onView ?? null, onPage: opts.onPage ?? null, onTags: opts.onTags ?? null }
+  const state = {
+    calls: [], viewCalls: [], pageCalls: [], tagCalls: 0, boardListCalls: 0, refreshCalls: 0, moveCalls: [], leadCalls: [], aborted: [], unexpected: [],
+    // offline: every request fails at the network (page.route still answers under context.setOffline).
+    offline: false, failedOffline: [],
+    boards: opts.boards ?? BOARDS, views: opts.views ?? VIEWS, onView: opts.onView ?? null, onPage: opts.onPage ?? null, onTags: opts.onTags ?? null,
+    onMove: opts.onMove ?? null, onLead: opts.onLead ?? null,
+  }
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, ...(opts.timezoneId ? { timezoneId: opts.timezoneId } : {}) })
   const page = await context.newPage()
   const errors = []
@@ -122,15 +130,16 @@ async function openApp(opts = {}) {
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors })
     const url = new URL(req.url())
     const p = url.pathname
+    if (state.offline) { state.failedOffline.push(`${req.method()} ${p}`); return route.abort('internetdisconnected').catch(() => {}) }
     state.calls.push(`${req.method()} ${p}${url.search}`)
     // A request the page has cancelled can no longer be answered: ignore that.
     const reply = (status, body) => route.fulfill({ status, headers: { ...cors, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {})
     if (p === '/api/v1/auth/login/') return reply(200, { access: 'ACCESS', refresh: 'REFRESH' })
-    if (p === '/api/v1/auth/refresh/') return reply(200, { access: 'ACCESS', refresh: 'REFRESH' }) // a page reload restores the session
+    if (p === '/api/v1/auth/refresh/') { state.refreshCalls += 1; return reply(200, { access: opts.refreshAccess ?? 'ACCESS', refresh: 'REFRESH' }) } // a page reload restores the session
     if (p === '/api/v1/auth/me/') return reply(200, { id: 'u1', email: 'a@example.com', first_name: 'Ava', last_name: 'Test', full_name: 'Ava Test', phone: '', email_verified: true, created_at: '2026-01-01T00:00:00Z', last_login: null })
     if (p === '/api/v1/auth/me/workspaces/') return reply(200, [{ id: CID, name: 'Test Co', slug: 'test-co', status: 'active', timezone: 'UTC' }])
-    if (p === `/api/v1/companies/${CID}/me/`) return reply(200, { company: { id: CID, name: 'Test Co', slug: 'test-co', status: 'active', timezone: 'UTC' }, membership: { id: 'm-1', access_level: 'admin', joined_at: null }, permissions: { 'leads.view': 'all' } })
-    if (p === `/api/v1/companies/${CID}/boards/`) return reply(200, state.boards)
+    if (p === `/api/v1/companies/${CID}/me/`) return reply(200, { company: { id: CID, name: 'Test Co', slug: 'test-co', status: 'active', timezone: 'UTC' }, membership: { id: 'm-1', access_level: 'admin', joined_at: null }, permissions: opts.permissions ?? VIEW_ONLY })
+    if (p === `/api/v1/companies/${CID}/boards/`) { state.boardListCalls += 1; return reply(200, state.boards) }
     if (p === `/api/v1/companies/${CID}/tags/`) {
       state.tagCalls += 1
       const custom = state.onTags ? await state.onTags(state.tagCalls) : null
@@ -152,6 +161,22 @@ async function openApp(opts = {}) {
       state.pageCalls.push(call)
       const answer = state.onPage ? await state.onPage(call, state.pageCalls.length) : null
       return answer ? reply(answer.status ?? 200, answer.body) : reply(404, { detail: 'No such stage on this board.', code: 'stage_not_found' })
+    }
+    // D2.2b: POST leads/{id}/move/ and GET leads/{id}/. `onMove` may answer, hold, or return 'drop' (no answer: a network failure).
+    const move = new RegExp(`^/api/v1/companies/${CID}/leads/([^/]+)/move/$`).exec(p)
+    if (move && req.method() === 'POST') {
+      const call = { leadId: decodeURIComponent(move[1]), body: req.postDataJSON(), auth: req.headers().authorization }
+      state.moveCalls.push(call)
+      const answer = state.onMove ? await state.onMove(call, state.moveCalls.length) : null
+      if (answer === 'drop') return route.abort('connectionfailed').catch(() => {})
+      return answer ? reply(answer.status, answer.body) : reply(404, { detail: 'No such lead.', code: 'lead_not_found' })
+    }
+    const lead = new RegExp(`^/api/v1/companies/${CID}/leads/([^/]+)/$`).exec(p)
+    if (lead && req.method() === 'GET') {
+      const call = { leadId: decodeURIComponent(lead[1]) }
+      state.leadCalls.push(call)
+      const answer = state.onLead ? await state.onLead(call, state.leadCalls.length) : null
+      return answer ? reply(answer.status, answer.body) : reply(404, { detail: 'No such lead.', code: 'lead_not_found' })
     }
     state.unexpected.push(`${req.method()} ${p}`)
     return reply(404, { detail: 'Not found.', code: 'not_found' })
@@ -879,5 +904,690 @@ test('back to an earlier query: a fresh overview, and pages loaded on the earlie
   g.open()
   await page.waitForTimeout(300)
   assert.deepEqual(await colCards(page, 'st-new'), range('A', 1, 50))
+  await context.close()
+})
+
+// --- D2.2b: stage moves --------------------------------------------------------------------------
+
+const EDITOR = { 'leads.view': 'all', 'leads.edit': true }
+const NEW = ref('st-new', 'new_leads', 'New Leads')
+const DISC = ref('st-disc', 'discovery', 'Discovery')
+/** A lead detail exactly as LeadDetailSerializer shapes it (the move's 200 answer and GET leads/{id}/). */
+const leadDetail = (id, number, stage, version) => ({
+  id, number, board: ref(ACTIVE, 'active_leads', 'Active Leads'), stage, stage_entered_at: '2026-12-30T10:00:00Z', temperature: '', channel: null, vendor: null, source: null,
+  asking_price: null, last_offer: null, arv: null, cash_mao: null, rehab_estimate: null, novation_mao: null, list_price: null,
+  contacts: [], properties: [], seats: [], tags: [], created_by_id: null, version, archived_at: null, created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-30T10:00:00Z',
+})
+/** Active Leads after L1 moved to Discovery, as the server would count it (118: someone else moved one too). */
+const AFTER = {
+  ...VIEWS[ACTIVE], header_total: 174,
+  columns: [
+    { ...VIEWS[ACTIVE].columns[0], count: 118, cards: [VIEWS[ACTIVE].columns[0].cards[1]] },
+    { ...VIEWS[ACTIVE].columns[1], count: 1, cards: [card('L1', 1042, { name: 'Jane Doe', stage: DISC, version: 4 })] },
+    VIEWS[ACTIVE].columns[2],
+  ],
+}
+const MOVED = { status: 200, body: leadDetail('L1', 1042, DISC, 4) }
+const UNRESOLVED_RE = /^The move outcome is still unknown\. This lead remains locked until its current state can be confirmed\.$/
+const toastText = (page) => page.locator('div.fixed[aria-live="polite"]').innerText()
+const draggables = (page) => page.locator('[aria-roledescription="draggable"]').evaluateAll((els) => els.map((e) => e.dataset.cardId))
+const pending = (page) => page.locator('[data-pending="true"]').evaluateAll((els) => els.map((e) => e.dataset.cardId))
+const crmStore = (page) => page.evaluate(() => localStorage.getItem('crm-store'))
+
+/** Keyboard drag (dnd-kit): Space picks the card up, each Right goes one stage column on, Space drops. */
+async function keyboardMove(page, cardId, rights) {
+  await page.locator(`[data-card-id="${cardId}"]`).focus()
+  await page.keyboard.press('Space')
+  await page.waitForTimeout(120)
+  for (let i = 0; i < rights; i++) { await page.keyboard.press('ArrowRight'); await page.waitForTimeout(120) }
+  await page.keyboard.press('Space')
+  await page.waitForTimeout(120)
+}
+
+/** Pointer drag from a card to the middle of a column. */
+async function pointerMove(page, cardId, columnId) {
+  const from = await page.locator(`[data-card-id="${cardId}"]`).boundingBox()
+  const to = await page.locator(`[data-column-id="${columnId}"]`).boundingBox()
+  await page.mouse.move(from.x + from.width / 2, from.y + 15)
+  await page.mouse.down()
+  await page.mouse.move(from.x + from.width / 2 + 12, from.y + 15, { steps: 3 })
+  await page.mouse.move(to.x + to.width / 2, to.y + 120, { steps: 12 })
+  await page.mouse.up()
+  await page.waitForTimeout(120)
+}
+
+/** A fake backend whose Active Leads overview is AFTER once the move has been answered with 200. */
+function movingApp(onMove, extra = {}) {
+  const box = { moved: false }
+  const app = openApp({
+    permissions: EDITOR,
+    onView: async (boardId) => (boardId === ACTIVE && box.moved ? { status: 200, body: AFTER } : null),
+    onMove: async (call, n) => {
+      const answer = await onMove(call, n)
+      if (answer && answer.status === 200) box.moved = true
+      return answer
+    },
+    ...extra,
+  })
+  return { app, box }
+}
+
+test('D2.2b a card moves to another stage: shown at once, sent once, then the server board replaces the overlay', async () => {
+  const g = gate()
+  const { app } = movingApp(async () => { await g.promise; return MOVED })
+  const { context, page, state, errors } = await app
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  const demoBefore = await crmStore(page)
+  assert.deepEqual(await draggables(page), ['L1', 'L2', 'L3'], 'stage cards are draggable; the hand-off card is not')
+
+  await keyboardMove(page, 'L1', 1)
+  await page.locator('[data-column-id="st-disc"] [data-card-id="L1"][data-pending="true"]').waitFor()
+  assert.deepEqual(await colCards(page, 'st-new'), ['L2'], 'gone from its source at once')
+  assert.deepEqual([await colCount(page, 'st-new'), await colCount(page, 'st-disc')], ['119', '1'], 'counts moved by one')
+  assert.equal(await page.locator('[data-column-id="st-disc"]').getByText('No leads in this stage').count(), 0)
+  assert.deepEqual(state.moveCalls, [{ leadId: 'L1', body: { expected_version: 3, board: ACTIVE, stage: 'st-disc' }, auth: 'Bearer ACCESS' }], 'card version, current board, target stage; no reason')
+  assert.equal(state.viewCalls.length, 1, 'nothing refetched before the answer')
+
+  g.open()
+  await until(async () => (await colCount(page, 'st-new')) === '118', 'the server counts after the refetch')
+  assert.deepEqual(await colCards(page, 'st-new'), ['L2'])
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1'])
+  assert.deepEqual(await pending(page), [], 'settled')
+  assert.match(await page.locator('#content').innerText(), /174 leads/, 'the server header total')
+  await until(async () => /Moved to Discovery/.test(await toastText(page)), 'the success message')
+  assert.deepEqual(state.viewCalls.map((c) => c.boardId), [ACTIVE, ACTIVE], 'one refetch of the board view')
+  assert.equal(state.moveCalls.length, 1)
+  assert.deepEqual(await draggables(page), ['L2', 'L1', 'L3'], 'movable again once settled')
+  assert.equal(await crmStore(page), demoBefore, 'API mode never writes the demo CRM store')
+  assert.deepEqual(state.unexpected, [])
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2b a pointer drag works too; a 400 rolls the card back and shows the server detail without a refetch', async () => {
+  const { app } = movingApp(async () => ({ status: 400, body: { detail: 'That board or stage is deactivated.', code: 'stage_inactive' } }))
+  const { context, page, state, errors } = await app
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L2"]').waitFor()
+  await pointerMove(page, 'L2', 'st-disc')
+  await until(async () => /That board or stage is deactivated\./.test(await toastText(page)), 'the server detail')
+  assert.deepEqual(state.moveCalls.map((c) => c.body), [{ expected_version: 3, board: ACTIVE, stage: 'st-disc' }])
+  assert.deepEqual(await colCards(page, 'st-new'), ['L1', 'L2'], 'back in its place, server order')
+  assert.deepEqual(await colCards(page, 'st-disc'), [])
+  assert.deepEqual([await colCount(page, 'st-new'), await colCount(page, 'st-disc')], ['120', '0'])
+  assert.deepEqual(await pending(page), [])
+  assert.equal(state.viewCalls.length, 1)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2b 403: rolled back, a permission message, and no more dragging for the session', async () => {
+  const { app } = movingApp(async () => ({ status: 403, body: { detail: 'You do not have permission to perform this action.' } }))
+  const { context, page, state } = await app
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await until(async () => /You don't have permission to move leads\./.test(await toastText(page)), 'the permission message')
+  assert.deepEqual(await colCards(page, 'st-new'), ['L1', 'L2'])
+  await until(async () => (await draggables(page)).length === 0, 'drag and drop withdrawn')
+  await keyboardMove(page, 'L2', 1)
+  await page.getByRole('tab', { name: /On Market/ }).click()
+  await page.locator('[data-card-id="M1"]').waitFor()
+  assert.deepEqual(await draggables(page), [], 'not on another board of the session either')
+  assert.equal(state.moveCalls.length, 1, 'nothing more was sent')
+  await context.close()
+})
+
+test('D2.2b 404 lead_not_found refreshes the views; 404 stage_not_found also refreshes the board list', async () => {
+  for (const [code, lists] of [['lead_not_found', 1], ['stage_not_found', 2]]) {
+    const { app } = movingApp(async () => ({ status: 404, body: { detail: 'Gone.', code } }))
+    const { context, page, state } = await app
+    await signInTo(page, '/pipeline')
+    await page.locator('[data-card-id="L1"]').waitFor()
+    await keyboardMove(page, 'L1', 1)
+    await until(async () => state.viewCalls.length === 2, `${code}: a refetch`)
+    await until(async () => /no longer available\. The board was refreshed\./.test(await toastText(page)), `${code}: message`)
+    assert.deepEqual(await colCards(page, 'st-new'), ['L1', 'L2'], `${code}: rolled back`)
+    await until(async () => state.boardListCalls === lists, `${code}: board list fetched ${lists} time(s)`)
+    assert.equal(state.moveCalls.length, 1)
+    await context.close()
+  }
+})
+
+test('D2.2b version_conflict: rolled back, the board refetched, the user asked to try again; nothing resent', async () => {
+  const { app } = movingApp(async () => ({ status: 409, body: { detail: 'The lead was changed by someone else. Reload it and try again.', code: 'version_conflict', current_version: 5 } }))
+  const { context, page, state } = await app
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await until(async () => /Someone else changed this lead\. The board was refreshed — try the move again\./.test(await toastText(page)), 'the conflict message')
+  await until(async () => state.viewCalls.length === 2, 'a refetch')
+  assert.deepEqual(await colCards(page, 'st-new'), ['L1', 'L2'])
+  assert.equal(state.moveCalls.length, 1, 'no automatic retry with current_version')
+  await context.close()
+})
+
+test('D2.2b gate refusals are never shown as moves: the requirements, or the server detail for the hold', async () => {
+  const { app } = movingApp(async (call) => (call.body.stage === 'st-pre'
+    ? { status: 409, body: { detail: 'Moves into Under Contract, Pre Operation are refused while Pre-Operation hold is off.', code: 'pre_operation_hold_off', gate: { key: 'pre_operation_hold', requires: [] } } }
+    : { status: 409, body: { detail: 'This move needs a form that is not available yet, so the lead was not moved.', code: 'move_form_unavailable', gate: { key: 'offers_made', requires: ['deal_type', 'offer_amount'] } } }))
+  const { context, page, state } = await app
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await until(async () => /It requires: deal type, offer amount\./.test(await toastText(page)), 'the gate requirements')
+  assert.match(await toastText(page), /^This move needs a form that is not available yet, so the lead was not moved\./)
+  assert.deepEqual(await colCards(page, 'st-disc'), [], 'never shown in the target')
+  assert.deepEqual([await colCount(page, 'st-new'), await colCount(page, 'st-disc')], ['120', '0'])
+
+  await keyboardMove(page, 'L2', 2) // to Under Contract, Pre Operation
+  await until(async () => /^Moves into Under Contract, Pre Operation are refused while Pre-Operation hold is off\.$/.test((await toastText(page)).trim()), 'the hold detail')
+  assert.deepEqual(state.moveCalls.map((c) => c.body.stage), ['st-disc', 'st-pre'], 'the server decides: both were sent, both refused')
+  assert.deepEqual(await colCards(page, 'st-pre'), ['L3'])
+  assert.equal(state.viewCalls.length, 1, 'a gate refusal needs no refetch')
+  await context.close()
+})
+
+test('D2.2b an unanswered POST is reconciled by reading the lead, never resent: moved, or unresolved (still locked)', async () => {
+  // Moved: one read at the target with expected_version + 1.
+  {
+    let moved = false
+    const { context, page, state } = await openApp({
+      permissions: EDITOR,
+      onView: async (boardId) => (boardId === ACTIVE && moved ? { status: 200, body: AFTER } : null),
+      onMove: async () => { moved = true; return 'drop' },
+      onLead: async () => ({ status: 200, body: leadDetail('L1', 1042, DISC, 4) }),
+    })
+    await signInTo(page, '/pipeline')
+    await page.locator('[data-card-id="L1"]').waitFor()
+    await keyboardMove(page, 'L1', 1)
+    await until(async () => /Moved to Discovery \(confirmed after a connection problem\)/.test(await toastText(page)), 'confirmed by the read')
+    assert.equal(state.moveCalls.length, 1, 'exactly one POST')
+    assert.deepEqual(state.leadCalls, [{ leadId: 'L1' }], 'one read')
+    await until(async () => (await pending(page)).length === 0 && (await colCount(page, 'st-new')) === '118', 'settled by the fresh overview')
+    assert.deepEqual(await colCards(page, 'st-disc'), ['L1'])
+    await context.close()
+  }
+  // Still at the source with the same version, twice: not declared failed; the lead stays locked.
+  {
+    const { context, page, state } = await openApp({
+      permissions: EDITOR,
+      onMove: async () => 'drop',
+      onLead: async () => ({ status: 200, body: leadDetail('L1', 1042, NEW, 3) }),
+    })
+    await signInTo(page, '/pipeline')
+    await page.locator('[data-card-id="L1"]').waitFor()
+    await keyboardMove(page, 'L1', 1)
+    await until(async () => UNRESOLVED_RE.test((await toastText(page)).trim()), 'unresolved', 8000)
+    assert.equal(state.leadCalls.length, 2, 'read once more after a pause')
+    assert.deepEqual(await colCards(page, 'st-new'), ['L1', 'L2'], 'shown where the server has it')
+    assert.deepEqual(await colCards(page, 'st-disc'), [], 'never shown as moved')
+    assert.deepEqual(await pending(page), ['L1'], 'still locked')
+    assert.doesNotMatch(await toastText(page), /wasn't (moved|applied)/, 'not declared failed')
+    await keyboardMove(page, 'L1', 1)
+    assert.equal(state.moveCalls.length, 1, 'no second POST while unresolved')
+    await context.close()
+  }
+})
+
+test('D2.2b after a move the board starts over from the fresh overview: loaded pages collapse, no stale cursor', async () => {
+  const after = {
+    ...BIG,
+    columns: [
+      { ...BIG.columns[0], count: 119, next_cursor: 'p1b', cards: run('N', 2, 50) },
+      { ...BIG.columns[1], count: 1, cards: [card('N1', 4999, { stage: DISC, version: 4 })] },
+      BIG.columns[2],
+    ],
+  }
+  let moved = false
+  const { context, page, state } = await openApp({
+    permissions: EDITOR, views: { ...VIEWS, [ACTIVE]: BIG },
+    onView: async (boardId) => (boardId === ACTIVE && moved ? { status: 200, body: after } : null),
+    onPage: (call) => (call.cursor === 'p1b' ? { status: 200, body: { board_id: call.boardId, column: call.column, count: 119, cards: run('N', 52, 50), next_cursor: 'p2b' } } : pageOf(call)),
+    onMove: async () => { moved = true; return { status: 200, body: leadDetail('N1', 4999, DISC, 4) } },
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-column-id="st-new"]').waitFor()
+  await loadMore(page, 'st-new').click()
+  await page.locator('[data-card-id="N100"]').waitFor()
+  await keyboardMove(page, 'N1', 1)
+  await until(async () => (await colCount(page, 'st-new')) === '119' && (await pending(page)).length === 0, 'the fresh overview')
+  assert.deepEqual(await colCards(page, 'st-new'), range('N', 2, 51), 'the loaded page is gone: the overview\'s first 50')
+  assert.deepEqual(await colCards(page, 'st-disc'), ['N1'])
+  assert.equal(await loadMore(page, 'st-new').textContent(), 'Load more · 69 more')
+  await loadMore(page, 'st-new').click()
+  await page.locator('[data-card-id="N101"]').waitFor()
+  assert.deepEqual(state.pageCalls.map((c) => c.cursor), ['p1', 'p1b'], 'the fresh cursor, never the old one')
+  const shown = await colCards(page, 'st-new')
+  assert.equal(new Set(shown).size, shown.length, 'no duplicates')
+  await context.close()
+})
+
+test('D2.2b a moving card cannot be moved again until its move and refresh settle', async () => {
+  const g = gate()
+  const { app } = movingApp(async () => { await g.promise; return MOVED })
+  const { context, page, state } = await app
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await page.locator('[data-card-id="L1"][data-pending="true"]').waitFor()
+  assert.equal(await page.locator('[data-card-id="L1"]').getAttribute('aria-roledescription'), null, 'not draggable while pending')
+  assert.equal(await page.locator('[data-card-id="L1"]').getAttribute('aria-busy'), 'true')
+  await keyboardMove(page, 'L1', 1)
+  await pointerMove(page, 'L1', 'st-pre')
+  assert.equal(state.moveCalls.length, 1, 'no second request')
+  g.open()
+  await until(async () => (await pending(page)).length === 0, 'settled')
+  assert.equal(await page.locator('[data-card-id="L1"]').getAttribute('aria-roledescription'), 'draggable')
+  await context.close()
+})
+
+test('D2.2b the hand-off is neither a source nor a target, and dropping on the own column sends nothing', async () => {
+  const { context, page, state } = await openApp({ permissions: EDITOR, onMove: async () => MOVED })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="D1"]').waitFor()
+  assert.equal(await page.locator('[data-card-id="D1"]').getAttribute('aria-roledescription'), null, 'hand-off cards are not draggable')
+  assert.deepEqual(await page.locator('[data-drop-target="true"]').evaluateAll((els) => els.map((e) => e.dataset.columnId)), ['st-new', 'st-disc', 'st-pre'], 'no drop target on the hand-off')
+  await keyboardMove(page, 'L3', 1) // the last stage column: the hand-off is not reachable
+  await keyboardMove(page, 'L2', 0) // picked up and dropped on its own column: no reordering
+  await pointerMove(page, 'L2', 'handoff')
+  assert.equal(state.moveCalls.length, 0)
+  assert.deepEqual(await colCards(page, 'st-new'), ['L1', 'L2'])
+  assert.deepEqual(await colCards(page, 'handoff'), ['D1'])
+  await context.close()
+})
+
+test('D2.2b without leads.edit the board stays read-only: no drag and drop at all', async () => {
+  const { context, page, state } = await openApp() // view-only permissions
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  assert.deepEqual(await draggables(page), [])
+  assert.equal(await page.locator('[data-drop-target]').count(), 0)
+  await keyboardMove(page, 'L1', 1)
+  assert.equal(state.moveCalls.length, 0)
+  await context.close()
+})
+
+test('D2.2b switching boards while a move is pending: never shown on the other board; the refresh still happens', async () => {
+  const g = gate()
+  const { app } = movingApp(async () => { await g.promise; return MOVED })
+  const { context, page, state, errors } = await app
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await page.locator('[data-card-id="L1"][data-pending="true"]').waitFor()
+  await page.getByRole('tab', { name: /On Market/ }).click()
+  await page.locator('[data-card-id="M1"]').waitFor()
+  assert.deepEqual(await cardIds(page), ['M1'], 'no overlay on another board')
+  g.open()
+  await until(async () => state.viewCalls.filter((c) => c.boardId === MARKET).length === 2, 'the open board refetched')
+  await until(async () => /Moved to Discovery/.test(await toastText(page)), 'the outcome is reported')
+  assert.deepEqual(await cardIds(page), ['M1'])
+  await page.getByRole('tab', { name: /Active Leads/ }).click()
+  await until(async () => (await colCount(page, 'st-new')) === '118' && (await pending(page)).length === 0, 'the fresh Active Leads overview')
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1'])
+  assert.equal(state.moveCalls.length, 1, 'the POST was neither aborted nor resent')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2b leaving the page while a move is pending: the move completes, views refresh, the outcome is reported', async () => {
+  const g = gate()
+  const { app } = movingApp(async () => { await g.promise; return MOVED })
+  const { context, page, state, errors } = await app
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await page.locator('[data-card-id="L1"][data-pending="true"]').waitFor()
+  await page.getByRole('link', { name: 'Operations', exact: true }).first().click()
+  await page.waitForURL((u) => u.pathname === '/transactions')
+  await page.locator('[data-column-id="op-uc"]').waitFor()
+  g.open()
+  await until(async () => state.viewCalls.filter((c) => c.boardId === OPS_UC).length === 2, 'the Operations view refetched after the move')
+  await until(async () => /Moved to Discovery/.test(await toastText(page)), 'the outcome is reported after unmount')
+  await page.getByRole('link', { name: 'Sales', exact: true }).first().click()
+  await page.waitForURL((u) => u.pathname === '/pipeline')
+  await until(async () => (await colCount(page, 'st-new').catch(() => '')) === '118', 'the fresh Sales board')
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1'])
+  assert.deepEqual(await pending(page), [])
+  assert.equal(state.moveCalls.length, 1)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+// --- D2.2b review fixes (M1 unmount, M2 reconciliation, M3 offline, Enter while dragging) ---------
+
+test('D2.2b a move survives the board unmounting: on return it is still shown and locked, and no second POST goes out', async () => {
+  const g = gate()
+  const { app } = movingApp(async () => { await g.promise; return MOVED })
+  const { context, page, state, errors } = await app
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await page.locator('[data-column-id="st-disc"] [data-card-id="L1"][data-pending="true"]').waitFor()
+
+  await page.getByRole('link', { name: 'Operations', exact: true }).first().click() // the Sales board unmounts
+  await page.waitForURL((u) => u.pathname === '/transactions')
+  await page.locator('[data-column-id="op-uc"]').waitFor()
+  assert.equal(await page.locator('[data-card-id="L1"]').count(), 0, 'never shown on an Operations board')
+  assert.deepEqual(await pending(page), [])
+
+  await page.getByRole('link', { name: 'Sales', exact: true }).first().click() // mounts again before the answer
+  await page.waitForURL((u) => u.pathname === '/pipeline')
+  await page.locator('[data-column-id="st-disc"] [data-card-id="L1"][data-pending="true"]').waitFor()
+  assert.deepEqual(await colCards(page, 'st-new'), ['L2'], 'still shown as moving')
+  assert.deepEqual([await colCount(page, 'st-new'), await colCount(page, 'st-disc')], ['119', '1'])
+  assert.equal(await page.locator('[data-card-id="L1"]').getAttribute('aria-roledescription'), null, 'still locked')
+  await keyboardMove(page, 'L1', 1)
+  await pointerMove(page, 'L1', 'st-pre')
+  assert.equal(state.moveCalls.length, 1, 'no second POST')
+
+  g.open()
+  await until(async () => (await colCount(page, 'st-new')) === '118' && (await pending(page)).length === 0, 'settled after the answer')
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1'])
+  assert.equal(state.moveCalls.length, 1)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2b two cards move at once: each is shown, sent and settled on its own', async () => {
+  const gates = { L1: gate(), L2: gate() }
+  const moved = new Set()
+  const both = (ids) => ({
+    ...VIEWS[ACTIVE],
+    columns: [
+      { ...VIEWS[ACTIVE].columns[0], count: 120 - ids.size, cards: VIEWS[ACTIVE].columns[0].cards.filter((c) => !ids.has(c.id)) },
+      { ...VIEWS[ACTIVE].columns[1], count: ids.size, cards: VIEWS[ACTIVE].columns[0].cards.filter((c) => ids.has(c.id)).map((c) => ({ ...c, stage: DISC, version: c.version + 1 })) },
+      VIEWS[ACTIVE].columns[2],
+    ],
+  })
+  const { context, page, state, errors } = await openApp({
+    permissions: EDITOR,
+    onView: async (boardId) => (boardId === ACTIVE && moved.size ? { status: 200, body: both(moved) } : null),
+    onMove: async (call) => { await gates[call.leadId].promise; moved.add(call.leadId); return { status: 200, body: leadDetail(call.leadId, call.leadId === 'L1' ? 1042 : 1041, DISC, 4) } },
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await keyboardMove(page, 'L2', 1)
+  await until(async () => (await pending(page)).length === 2, 'both moving')
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1', 'L2'])
+  assert.deepEqual([await colCount(page, 'st-new'), await colCount(page, 'st-disc')], ['118', '2'])
+  assert.deepEqual(state.moveCalls.map((c) => [c.leadId, c.body.stage, c.body.expected_version]), [['L1', 'st-disc', 3], ['L2', 'st-disc', 3]])
+
+  gates.L2.open()
+  await until(async () => (await pending(page)).join() === 'L1', 'L2 settled, L1 still moving')
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1', 'L2'], 'L1 still shown in its target')
+  assert.deepEqual([await colCount(page, 'st-new'), await colCount(page, 'st-disc')], ['118', '2'], 'counts stay right across the refresh')
+  gates.L1.open()
+  await until(async () => (await pending(page)).length === 0, 'both settled')
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1', 'L2'])
+  assert.deepEqual([await colCount(page, 'st-new'), await colCount(page, 'st-disc')], ['118', '2'])
+  assert.equal(state.moveCalls.length, 2)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2b a 5xx answer is reconciled with one read; the move is confirmed, never resent', async () => {
+  let moved = false
+  const { context, page, state } = await openApp({
+    permissions: EDITOR,
+    onView: async (boardId) => (boardId === ACTIVE && moved ? { status: 200, body: AFTER } : null),
+    onMove: async () => { moved = true; return { status: 502, body: { detail: 'Bad gateway.', code: 'error' } } },
+    onLead: async () => ({ status: 200, body: leadDetail('L1', 1042, DISC, 4) }),
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await until(async () => /Moved to Discovery \(confirmed after a connection problem\)/.test(await toastText(page)), 'confirmed by the read')
+  assert.deepEqual([state.moveCalls.length, state.leadCalls.length], [1, 1])
+  await until(async () => (await pending(page)).length === 0 && (await colCount(page, 'st-new')) === '118', 'settled')
+  await context.close()
+})
+
+test('D2.2b a 5xx answer whose read fails too: unresolved, locked, no second request of either kind', async () => {
+  const { context, page, state } = await openApp({
+    permissions: EDITOR,
+    onMove: async () => ({ status: 503, body: { detail: 'Busy.', code: 'error' } }),
+    onLead: async () => ({ status: 503, body: { detail: 'Busy.', code: 'error' } }),
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await until(async () => UNRESOLVED_RE.test((await toastText(page)).trim()), 'unresolved')
+  assert.deepEqual([state.moveCalls.length, state.leadCalls.length], [1, 1], 'a failed read is not repeated at once')
+  assert.deepEqual(await pending(page), ['L1'])
+  assert.deepEqual(await colCards(page, 'st-new'), ['L1', 'L2'])
+  await keyboardMove(page, 'L1', 2)
+  assert.equal(state.moveCalls.length, 1)
+  await context.close()
+})
+
+test('D2.2b offline when the card is dropped: fails at once into reconciliation, stays locked, nothing is sent on reconnect', async () => {
+  const { context, page, state, errors } = await openApp({ permissions: EDITOR, onMove: async () => MOVED, onLead: async () => ({ status: 200, body: leadDetail('L1', 1042, DISC, 4) }) })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await context.setOffline(true) // navigator.onLine false + the offline event (what pauses a default TanStack mutation)
+  state.offline = true
+  await keyboardMove(page, 'L1', 1)
+  await until(async () => UNRESOLVED_RE.test((await toastText(page)).trim()), 'not paused: an immediate, honest message')
+  assert.equal(state.moveCalls.length, 0, 'the POST never reached the server')
+  assert.deepEqual(state.failedOffline.filter((r) => r.includes('/leads/')), [`POST /api/v1/companies/${CID}/leads/L1/move/`, `GET /api/v1/companies/${CID}/leads/L1/`], 'tried at once (not paused), then one read, both failing')
+  assert.deepEqual(await pending(page), ['L1'], 'locked')
+  assert.doesNotMatch(await toastText(page), /wasn't (moved|applied)|^Moved/)
+
+  state.offline = false
+  await context.setOffline(false)
+  await page.waitForTimeout(3000)
+  assert.equal(state.moveCalls.length, 0, 'no queued POST went out on reconnect')
+  assert.deepEqual(await pending(page), ['L1'], 'still locked until the follow-up read or a later overview')
+  await keyboardMove(page, 'L1', 1)
+  assert.equal(state.moveCalls.length, 0)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2b a failed refresh after a move: the board says so, and Try again brings the settled board back', async () => {
+  let moved = false
+  let failing = 0
+  const { context, page, state } = await openApp({
+    permissions: EDITOR,
+    onView: async (boardId) => {
+      if (boardId !== ACTIVE || !moved) return null
+      if (failing < 2) { failing += 1; return { status: 503, body: { detail: 'The server is busy.', code: 'error' } } }
+      return { status: 200, body: AFTER }
+    },
+    onMove: async () => { moved = true; return MOVED },
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await page.getByText("The board couldn't be loaded.").waitFor({ timeout: 10000 })
+  assert.equal(failing, 2, 'the refresh and its one automatic retry failed')
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await until(async () => (await colCount(page, 'st-new').catch(() => '')) === '118', 'the fresh board')
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1'])
+  assert.deepEqual(await pending(page), [], 'settled: movable again')
+  assert.equal(state.moveCalls.length, 1)
+  await context.close()
+})
+
+test('D2.2b an expired access token: the session refreshes once and the move goes through', async () => {
+  let moved = false
+  const { context, page, state } = await openApp({
+    permissions: EDITOR, refreshAccess: 'ACCESS2',
+    onView: async (boardId) => (boardId === ACTIVE && moved ? { status: 200, body: AFTER } : null),
+    onMove: async (call) => {
+      if (call.auth === 'Bearer ACCESS') return { status: 401, body: { detail: 'Given token not valid for any token type', code: 'token_not_valid' } }
+      moved = true
+      return MOVED
+    },
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  const refreshesBefore = state.refreshCalls
+  await keyboardMove(page, 'L1', 1)
+  await until(async () => /Moved to Discovery/.test(await toastText(page)), 'moved')
+  assert.deepEqual(state.moveCalls.map((c) => c.auth), ['Bearer ACCESS', 'Bearer ACCESS2'], 'the session\'s one retry after a 401 (refused before the move runs)')
+  assert.deepEqual(state.moveCalls.map((c) => c.body), [{ expected_version: 3, board: ACTIVE, stage: 'st-disc' }, { expected_version: 3, board: ACTIVE, stage: 'st-disc' }])
+  assert.equal(state.refreshCalls - refreshesBefore, 1)
+  assert.equal(state.leadCalls.length, 0)
+  await until(async () => (await pending(page)).length === 0 && (await colCount(page, 'st-new')) === '118', 'settled')
+  await context.close()
+})
+
+test('D2.2b Enter during a keyboard drag does not open the lead; Escape cancels; Enter opens it otherwise', async () => {
+  const { context, page, state } = await openApp({ permissions: EDITOR, onMove: async () => MOVED })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L2"]').waitFor()
+  await page.locator('[data-card-id="L2"]').focus()
+  await page.keyboard.press('Space')
+  await page.waitForTimeout(120)
+  await page.keyboard.press('ArrowRight')
+  await page.waitForTimeout(120)
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(250)
+  assert.equal(await page.getByRole('dialog').count(), 0, 'no lead opened mid-drag')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(150)
+  assert.equal(state.moveCalls.length, 0, 'cancelled: nothing sent')
+  assert.deepEqual(await colCards(page, 'st-new'), ['L1', 'L2'])
+  await page.locator('[data-card-id="L2"]').focus()
+  await page.keyboard.press('Enter')
+  await page.getByRole('dialog').waitFor()
+  assert.match(await page.getByRole('dialog').innerText(), /lead #1041/)
+  await context.close()
+})
+
+// --- D2.2b unresolved-move lock lifecycle (released only by a read of the lead) ------------------
+
+const OTHER_BOARD = ref(MARKET, 'on_market', 'On Market')
+const unresolvedBox = (page) => page.locator('[data-testid="move-unresolved"]')
+const checkAgain = (page) => unresolvedBox(page).getByRole('button', { name: /Check again/ })
+
+/** Drop L1 on Discovery with an unanswered POST and reads that stay inconclusive: the move becomes unresolved. */
+async function unresolvedApp(onLead, extra = {}) {
+  const { context, page, state, errors } = await openApp({ permissions: EDITOR, onMove: async () => 'drop', onLead, ...extra })
+  await page.clock.install()
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await page.clock.fastForward(2_500) // the second read, RECHECK_DELAY_MS later
+  await until(async () => UNRESOLVED_RE.test((await toastText(page)).trim()), 'unresolved', 8000)
+  return { context, page, state, errors }
+}
+
+test('D2.2b an unresolved lock survives every board refresh and remount; follow-ups never duplicate and never POST', async () => {
+  const { context, page, state, errors } = await unresolvedApp(async () => ({ status: 200, body: leadDetail('L1', 1042, NEW, 3) }))
+  assert.equal(state.leadCalls.length, 2)
+  assert.deepEqual(await pending(page), ['L1'])
+  assert.equal(await unresolvedBox(page).getAttribute('data-lead-id'), 'L1')
+  const views = state.viewCalls.length
+  assert.ok(views >= 2, 'the board was refreshed after the mark')
+
+  await page.clock.fastForward(31_000) // first follow-up: still at the source, original version
+  await until(async () => state.leadCalls.length === 3, 'one follow-up read')
+  await page.getByRole('link', { name: 'Operations', exact: true }).first().click()
+  await page.waitForURL((u) => u.pathname === '/transactions')
+  await page.locator('[data-column-id="op-uc"]').waitFor()
+  await page.getByRole('link', { name: 'Sales', exact: true }).first().click()
+  await page.waitForURL((u) => u.pathname === '/pipeline')
+  await page.locator('[data-card-id="L1"][data-pending="true"]').waitFor()
+  assert.equal(await unresolvedBox(page).count(), 1, 'remount: still unresolved and locked')
+
+  await page.clock.fastForward(61_000) // second follow-up
+  await until(async () => state.leadCalls.length === 4, 'the second follow-up')
+  await page.waitForTimeout(300)
+  assert.equal(state.leadCalls.length, 4, 'one schedule per lead: the remount added no reads')
+  assert.deepEqual(await pending(page), ['L1'], 'no board refresh or remount released it')
+  await keyboardMove(page, 'L1', 1)
+  assert.equal(state.moveCalls.length, 1, 'never a second POST')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2b a refresh in which the lead is missing releases nothing; Check again finds it on another board: released as a change', async () => {
+  let readAnswer = { status: 200, body: leadDetail('L1', 1042, NEW, 3) }
+  const missing = { ...VIEWS[ACTIVE], columns: [{ ...VIEWS[ACTIVE].columns[0], count: 119, cards: [VIEWS[ACTIVE].columns[0].cards[1]] }, VIEWS[ACTIVE].columns[1], VIEWS[ACTIVE].columns[2]] }
+  let gone = false
+  const { context, page, state } = await unresolvedApp(async () => readAnswer, {
+    onView: async (boardId) => (boardId === ACTIVE && gone ? { status: 200, body: missing } : null),
+  })
+  gone = true // from now on the Active Leads overview no longer has L1
+  await page.getByRole('tab', { name: /On Market/ }).click()
+  await page.locator('[data-card-id="M1"]').waitFor()
+  await page.getByRole('tab', { name: /Active Leads/ }).click()
+  await until(async () => (await colCount(page, 'st-new')) === '119', 'a successful overview without L1')
+  assert.equal(await page.locator('[data-card-id="L1"]').count(), 0, 'not on the board')
+  assert.equal(state.leadCalls.length, 2, 'the refresh is not a reconciliation: no read, no release')
+  assert.equal(state.moveCalls.length, 1)
+
+  readAnswer = { status: 404, body: { detail: 'No such lead.', code: 'lead_not_found' } }
+  // The card is not shown, so Check again is not on screen; the next automatic read decides.
+  await page.clock.fastForward(31_000)
+  await until(async () => state.leadCalls.length === 3, 'the follow-up read')
+  await page.getByRole('tab', { name: /On Market/ }).click()
+  await page.getByRole('tab', { name: /Active Leads/ }).click()
+  await until(async () => state.viewCalls.filter((c) => c.boardId === ACTIVE).length >= 3, 'another overview')
+
+  readAnswer = { status: 200, body: { ...leadDetail('L1', 1042, ref('mk-1', 'listed', 'Listed'), 5), board: OTHER_BOARD } }
+  gone = false // (the overview would show it again if it came back; it must not matter)
+  await page.clock.fastForward(61_000)
+  await until(async () => state.leadCalls.length === 4, 'the second follow-up read')
+  await until(async () => /This lead changed while the move was being processed\./.test(await toastText(page)), 'released as a change')
+  assert.equal(state.moveCalls.length, 1, 'never a second POST')
+  await context.close()
+})
+
+test('D2.2b Check again: an inconclusive read keeps the lock; a read at the target with expected + 1 confirms and releases', async () => {
+  let answer = { status: 503, body: { detail: 'Busy.', code: 'error' } }
+  let moved = false
+  const { context, page, state } = await unresolvedApp(async () => answer, {
+    onView: async (boardId) => (boardId === ACTIVE && moved ? { status: 200, body: AFTER } : null),
+  })
+  assert.equal(state.leadCalls.length, 1, 'a failed read is not repeated at once')
+  await checkAgain(page).click()
+  await until(async () => state.leadCalls.length === 2, 'Check again reads the lead')
+  await until(async () => UNRESOLVED_RE.test((await toastText(page)).trim()), 'still unknown, said so')
+  assert.deepEqual(await pending(page), ['L1'], 'a failed read keeps the lock')
+
+  answer = { status: 200, body: leadDetail('L1', 1042, NEW, 3) }
+  await checkAgain(page).click()
+  await until(async () => state.leadCalls.length === 3, 'read again')
+  await page.waitForTimeout(200)
+  assert.deepEqual(await pending(page), ['L1'], 'source, original version: still locked')
+
+  answer = { status: 200, body: leadDetail('L1', 1042, DISC, 4) }
+  moved = true
+  await checkAgain(page).click()
+  await until(async () => /Moved to Discovery \(confirmed after a connection problem\)/.test(await toastText(page)), 'confirmed')
+  await until(async () => (await pending(page)).length === 0 && (await colCount(page, 'st-new')) === '118', 'released, the fresh board settled')
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1'])
+  assert.equal(await unresolvedBox(page).count(), 0)
+  assert.equal(state.moveCalls.length, 1, 'only GETs: never a second POST')
+  const reads = state.leadCalls.length
+  await page.clock.fastForward(300_000)
+  await page.waitForTimeout(300)
+  assert.equal(state.leadCalls.length, reads, 'the schedule stopped')
+  await context.close()
+})
+
+test('D2.2b two unresolved leads are followed up independently', async () => {
+  const answers = { L1: { status: 200, body: leadDetail('L1', 1042, NEW, 3) }, L2: { status: 200, body: leadDetail('L2', 1041, NEW, 3) } }
+  const { context, page, state } = await openApp({ permissions: EDITOR, onMove: async () => 'drop', onLead: async (call) => answers[call.leadId] })
+  await page.clock.install()
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await keyboardMove(page, 'L2', 1)
+  await page.clock.fastForward(2_500)
+  await until(async () => (await unresolvedBox(page).count()) === 2, 'both unresolved', 8000)
+  answers.L2 = { status: 200, body: leadDetail('L2', 1041, DISC, 6) } // L2 changed elsewhere; L1 stays unknown
+  await page.clock.fastForward(31_000)
+  await until(async () => state.leadCalls.filter((c) => c.leadId === 'L2').length === 3, 'L2 followed up')
+  await until(async () => (await pending(page)).join() === 'L1', 'L2 released, L1 still locked')
+  assert.equal(state.leadCalls.filter((c) => c.leadId === 'L1').length, 3, 'one follow-up each')
+  assert.equal(state.moveCalls.length, 2)
   await context.close()
 })

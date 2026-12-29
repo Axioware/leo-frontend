@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "test:routes": "npm run build && node --test tests/routes.test.mjs",
     "test:auth": "node --test --test-reporter=spec tests/auth-session.test.mjs",
-    "test:board": "node --test --test-reporter=spec tests/board-api.test.mjs tests/board-view.test.mjs tests/board-pagination.test.mjs tests/board-filters.test.mjs",
+    "test:board": "node --test --test-reporter=spec tests/board-api.test.mjs tests/board-view.test.mjs tests/board-pagination.test.mjs tests/board-filters.test.mjs tests/board-moves.test.mjs",
     "test:board-ui": "node --test --test-reporter=spec tests/board-ui.test.mjs"
   },
   "dependencies": {

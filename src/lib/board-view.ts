@@ -58,6 +58,8 @@ export const boardKeys = {
   all: (companyId: string) => ['board', companyId] as const,
   list: (companyId: string) => ['board', companyId, 'list'] as const,
   tags: (companyId: string) => ['board', companyId, 'tags'] as const,
+  /** The prefix of every board view of the company (invalidated after a stage move, D2.2). */
+  views: (companyId: string) => ['board', companyId, 'view'] as const,
   view: (companyId: string, boardId: string, query: BoardQuery = {}) => ['board', companyId, 'view', boardId, boardFilterKey(query)] as const,
 }
 
@@ -103,6 +105,8 @@ export interface BoardColumnModel {
   /** The stage id, or 'handoff'. */
   id: string
   kind: 'stage' | 'handoff'
+  /** The stage's stable key as the server sent it; null for the hand-off column (it is not a stage). */
+  key: string | null
   name: string
   color: string
   /** The server's count for the whole column (never the loaded cards). */
@@ -122,6 +126,9 @@ export interface BoardTabModel {
 
 export interface BoardModel {
   boardId: string
+  /** The board's stable key and kind as the server sent them. */
+  boardKey: string
+  boardKind: BoardKind
   boardName: string
   headerTotal: number
   /** The active sort's label, as the server names it. */
@@ -139,17 +146,19 @@ export interface BoardModel {
 export function buildBoardModel(view: BoardView): BoardModel {
   const columns: BoardColumnModel[] = view.columns.map((c) => {
     const cards = adaptBoardCards(c.cards)
-    return { id: c.id, kind: 'stage', name: c.name, color: c.color, count: c.count, cards, notLoaded: Math.max(0, c.count - cards.length), nextCursor: c.next_cursor }
+    return { id: c.id, kind: 'stage', key: c.key, name: c.name, color: c.color, count: c.count, cards, notLoaded: Math.max(0, c.count - cards.length), nextCursor: c.next_cursor }
   })
   if (view.handoff) {
     const cards = adaptBoardCards(view.handoff.cards)
     columns.push({
-      id: view.handoff.id, kind: 'handoff', name: view.handoff.name, color: HANDOFF_COLOR, count: view.handoff.count, cards,
+      id: view.handoff.id, kind: 'handoff', key: null, name: view.handoff.name, color: HANDOFF_COLOR, count: view.handoff.count, cards,
       notLoaded: Math.max(0, view.handoff.count - cards.length), nextCursor: view.handoff.next_cursor,
     })
   }
   return {
     boardId: view.board.id,
+    boardKey: view.board.key,
+    boardKind: view.board.kind,
     boardName: view.board.name,
     headerTotal: view.header_total,
     sortLabel: view.sort.options.find((o) => o.key === view.sort.active)?.label ?? view.sort.active,
