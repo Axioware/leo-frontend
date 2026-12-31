@@ -8,6 +8,8 @@
  *   tags            apps/leads/serializers.py TagSerializer
  */
 
+import type { GateHint } from './moveForms.ts'
+
 export type BoardKind = 'sales' | 'operations'
 
 /** Backend Lead.temperature: '' means no temperature. */
@@ -24,6 +26,36 @@ export interface BoardListStage {
   is_protected: boolean
   /** Internal backend flag; LEO has no inactive state. Not used for display. */
   is_active: boolean
+  /**
+   * D1a-2a: false for an automation-only stage (LEO: "AI ONLY", Cold Leads Responding and
+   * Resurfaced); a manual move into it is refused with 409 stage_automation_only. Optional: an older
+   * backend does not send it (treated as true; the server still decides).
+   */
+  manual_move?: boolean
+  /**
+   * D1a-2b: null when a manual move into the stage may be attempted (it may still need a form:
+   * Cold, Dead, Cancelled). An object when EVERY manual move into it is refused, whatever the lead,
+   * its board or its form (backend gates.destination_restriction). Optional: an older backend does
+   * not send it. Independent of is_active.
+   */
+  move_restriction?: MoveRestriction | null
+}
+
+/** Why every manual move into a stage is refused (D1a-2b). */
+export type MoveRestrictionKind = 'automation_only' | 'operational_hold'
+
+/** The 409 code a manual move into a restricted stage gets from the move service. */
+export type MoveRestrictionCode = 'stage_automation_only' | 'pre_operation_hold_off'
+
+/** StageSerializer.move_restriction (MoveRestrictionSerializer). */
+export interface MoveRestriction {
+  /** automation_only: leads enter only through automation (LEO: AI ONLY). operational_hold: a hold refuses every manual move in (LEO: Pre-Operation hold off). */
+  kind: MoveRestrictionKind
+  code: MoveRestrictionCode
+  /** The hold's gate key ("pre_operation_hold"); null for automation_only. */
+  gate: string | null
+  /** Why, in one sentence. */
+  detail: string
 }
 
 /**
@@ -126,6 +158,13 @@ export interface BoardColumn {
   count: number
   cards: BoardCard[]
   next_cursor: string | null
+  /**
+   * D2.2c-1 hint: the gate of a move here from another column of this board; null: none. Absent
+   * from a backend older than D2.2c-1 (treated as no hint: the move endpoint still decides).
+   */
+  move_gate?: GateHint | null
+  /** D2.2c-1 hint: the gate of a move here from another board; null: none. Absent before D2.2c-1. */
+  entry_gate?: GateHint | null
 }
 
 /** The column endpoint's identifier for the hand-off column. */
@@ -140,6 +179,8 @@ export interface HandoffColumn {
   count: number
   cards: BoardCard[]
   next_cursor: string | null
+  /** D2.2c-1 hint: the gate of a hand-off (a move from another board onto the source board's first stage). Absent before D2.2c-1. */
+  entry_gate?: GateHint | null
 }
 
 export interface SortOption {

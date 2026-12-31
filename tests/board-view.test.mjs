@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   HANDOFF_COLOR, boardKeys, boardNoun, boardPageMode, boardsOfKind, buildBoardModel, classifyBoardFailure, demoBoardOf, formatDecimalUsd,
-  selectBoard, shouldRetryBoardRead,
+  gateHintOf, selectBoard, shouldRetryBoardRead,
 } from '../src/lib/board-view.ts'
 import { ApiError } from '../src/services/api/errors.ts'
 
@@ -196,4 +196,26 @@ test('the model keeps the server\'s board key and kind and each stage column\'s 
   assert.deepEqual(m.columns.map((c) => [c.id, c.key]), [['st-new', 'new_leads'], ['st-disc', 'discovery'], ['st-pre', 'under_contract_pre_operation'], ['handoff', null]])
   assert.deepEqual(boardKeys.views('c1'), ['board', 'c1', 'view'])
   assert.deepEqual(boardKeys.view('c1', 'b1').slice(0, 3), boardKeys.views('c1'), 'every board view sits under the views prefix')
+})
+
+// --- D2.2c gate hints ---------------------------------------------------------------------------
+
+test('gateHintOf keeps only a well-formed {key, supported} hint', () => {
+  assert.deepEqual(gateHintOf({ key: 'cancelled', supported: true }), { key: 'cancelled', supported: true })
+  assert.deepEqual(gateHintOf({ key: 'cold', supported: false, extra: 1 }), { key: 'cold', supported: false })
+  for (const v of [null, undefined, 'cancelled', {}, { key: '' , supported: true }, { key: 'x' }, { key: 'x', supported: 'yes' }, { key: 3, supported: true }]) {
+    assert.equal(gateHintOf(v), null, JSON.stringify(v))
+  }
+})
+
+test('each stage column carries its move gate hint; none on plain stages, on an older backend, or on the hand-off', () => {
+  const view = { ...VIEW, columns: VIEW.columns.map((c, i) => (i === 1 ? { ...c, move_gate: { key: 'cancelled', supported: true }, entry_gate: null } : c)), handoff: { ...VIEW.handoff, entry_gate: { key: 'cancelled', supported: true } } }
+  const m = buildBoardModel(view)
+  assert.deepEqual(m.columns.map((c) => c.moveGate), [null, { key: 'cancelled', supported: true }, null, null])
+  assert.deepEqual(buildBoardModel(VIEW).columns.map((c) => c.moveGate), [null, null, null, null], 'a backend without hints')
+})
+
+test('the move-form definitions have their own key under the company', () => {
+  assert.deepEqual(boardKeys.moveForms('c1'), ['board', 'c1', 'move-forms'])
+  assert.notDeepEqual(boardKeys.moveForms('c1'), boardKeys.moveForms('c2'))
 })

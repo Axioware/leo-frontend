@@ -27,11 +27,14 @@ export const leadMovePath = (companyId: string, leadId: string) => `${leadPath(c
  * stage, `stage_entered_at` and `version`); a move to the current stage is a no-op that answers 200
  * with the version unchanged. Rejects with the backend's ApiError otherwise.
  *
- * Only the move fields are sent (the backend refuses unknown fields); `reason` only when given.
+ * Only the move fields are sent (the backend refuses unknown fields); `reason`, `form` (D2.2c) and
+ * `request_id` (D2.2c) only when given.
  */
 export function moveLead(post: LeadPoster, companyId: string, leadId: string, request: MoveLeadRequest): Promise<LeadDetail> {
   const body: MoveLeadRequest = { expected_version: request.expected_version, board: request.board, stage: request.stage }
   if (request.reason !== undefined) body.reason = request.reason
+  if (request.form !== undefined) body.form = request.form
+  if (request.request_id !== undefined) body.request_id = request.request_id
   return post<LeadDetail>(leadMovePath(companyId, leadId), body)
 }
 

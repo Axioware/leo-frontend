@@ -11,7 +11,7 @@ import { createMoveReconciler, FOLLOW_UP_DELAYS_MS } from '../src/lib/board-move
 import {
   applyMoveOverlay, classifyMoveError, confirmMove, dropDecision, emptyOverlay, fitsLoadedRange, isDraggableFrom, isDropTarget, isMoveLocked,
   markUnresolved, moveOutcomeMessage, newestFirst, RECHECK_DELAY_MS, recheckUnresolved, reconcileMove, requirementLabel, rollbackMove, runMove, settleOverlay, startMove,
-  UNRESOLVED_MESSAGE,
+  UNRESOLVED_MESSAGE, keepsDialogOpen,
 } from '../src/lib/board-moves.ts'
 
 const CID = '11111111-1111-4111-8111-111111111111'
@@ -293,6 +293,11 @@ test('error classification: what each refusal does', () => {
   assert.deepEqual(c(err(409, 'version_conflict', 'Changed.', { currentVersion: 5 })), ['conflict', 'views', false])
   assert.deepEqual(c(err(409, 'move_form_unavailable', 'd', { gate: { key: 'k', requires: [] } })), ['gate', 'none', false])
   assert.deepEqual(c(err(409, 'pre_operation_hold_off')), ['hold', 'none', false])
+  // D1a-2a: an automation-only destination (backend apps/pipelines/automation.py); the board list is read again.
+  assert.deepEqual(c(err(409, 'stage_automation_only', 'Leads enter Responding through automation only, so the lead was not moved.', { gate: null })), ['automationOnly', 'boardsAndViews', false])
+  assert.equal(classifyMoveError(err(409, 'stage_automation_only', 'Leads enter Responding through automation only, so the lead was not moved.')).message,
+    'Leads enter Responding through automation only, so the lead was not moved.', 'the server detail')
+  assert.equal(classifyMoveError(err(409, 'stage_automation_only', '')).message, 'Leads enter that stage through automation only, so the lead was not moved.')
   assert.deepEqual(c(err(401, 'token_invalid')), ['sessionEnded', 'none', false])
   assert.deepEqual(c(err(429, 'throttled')), ['invalid', 'none', false], 'throttled: refused before the view, not applied')
 })
@@ -632,4 +637,117 @@ test('reconciler: two unresolved leads, and two companies, are followed up indep
   assert.deepEqual(c.api.gets.map((g) => g.path), [`/companies/company-2/leads/${LID}/`])
   assert.equal(clock.pending(), 2)
   for (const t of [a, b, c]) assert.equal(t.api.posts.length, 0)
+})
+
+// --- D2.2c gated moves (Cancelled): form, request id and the new refusals ------------------------
+
+const CAT = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001'
+const RSN = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000011'
+const REQ = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001'
+const S_CANC = '33333333-3333-4333-8333-000000000009'
+const AT_CANC = { id: S_CANC, key: 'cancelled', name: 'Cancelled' }
+const FORM = { gate: 'cancelled', category: CAT, reason: RSN }
+const gatedAttempt = { ...attempt, toStageId: S_CANC, form: FORM, requestId: REQ }
+
+test('moveLead sends form and request_id only when given (a plain move is unchanged)', async () => {
+  const api = fakeApi()
+  await moveLead(api.post, CID, LID, { expected_version: 3, board: BID, stage: S_CANC, form: { gate: 'cancelled', category: CAT, reason: null }, request_id: REQ })
+  assert.deepEqual(api.posts[0].body, { expected_version: 3, board: BID, stage: S_CANC, form: { gate: 'cancelled', category: CAT, reason: null }, request_id: REQ })
+  await moveLead(api.post, CID, LID, { expected_version: 3, board: BID, stage: S_DISC, form: undefined, request_id: undefined })
+  assert.deepEqual(Object.keys(api.posts[1].body), ['expected_version', 'board', 'stage'])
+})
+
+test('runMove (gated): posts the form and request id once; confirms at the stage the server returns', async () => {
+  const api = fakeApi({ post: async () => detail({ stage: AT_CANC, version: 4 }) })
+  const { log, fx } = effects(api)
+  const outcome = await runMove(gatedAttempt, fx)
+  assert.deepEqual(outcome, { kind: 'moved', version: 4, confirmedBy: 'response' })
+  assert.deepEqual(api.posts, [{ path: `/companies/${CID}/leads/${LID}/move/`, body: { expected_version: 3, board: BID, stage: S_CANC, form: FORM, request_id: REQ } }])
+  assert.deepEqual(log, [`confirmed:4@${S_CANC}`, 'refreshViews'])
+})
+
+test('runMove: a request id is never sent without a form', async () => {
+  const api = fakeApi()
+  const { fx } = effects(api)
+  await runMove({ ...attempt, requestId: REQ }, fx)
+  assert.deepEqual(Object.keys(api.posts[0].body), ['expected_version', 'board', 'stage'])
+})
+
+test('runMove (gated): a replay (200, the current lead) confirms like a first answer', async () => {
+  // The Idempotent-Replay header is not readable here; the body is the lead after the stored move.
+  const api = fakeApi({ post: async () => detail({ stage: AT_CANC, version: 4 }) })
+  const { log, fx } = effects(api)
+  const outcome = await runMove(gatedAttempt, fx)
+  assert.equal(outcome.kind, 'moved')
+  assert.equal(api.posts.length, 1)
+  assert.deepEqual(log, [`confirmed:4@${S_CANC}`, 'refreshViews'])
+})
+
+test('runMove (gated): an ambiguous answer is reconciled by reads only; the attempt keeps its request id', async () => {
+  const api = fakeApi({ post: async () => { throw offline() }, get: reads(detail({ stage: AT_NEW, version: 3 })) })
+  const { log, fx } = effects(api)
+  const outcome = await runMove(gatedAttempt, fx)
+  assert.deepEqual(outcome, { kind: 'unresolved' })
+  assert.equal(api.posts.length, 1, 'never a second POST')
+  assert.equal(api.gets.length, 2)
+  assert.deepEqual(log, [`sleep:${RECHECK_DELAY_MS}`, 'unresolved', 'refreshViews'])
+  assert.equal(gatedAttempt.requestId, REQ)
+  // A later read finding the lead in Cancelled at expected + 1 establishes the move.
+  const later = fakeApi({ get: reads(detail({ stage: AT_CANC, version: 4 })) })
+  const { fx: fx2 } = effects(later)
+  assert.equal((await recheckUnresolved(gatedAttempt, fx2)).kind, 'moved')
+  assert.equal(later.posts.length, 0)
+})
+
+test('error classification (D2.2c): form required, form invalid, gate mismatch, request id conflict', () => {
+  const required = classifyMoveError(err(409, 'move_form_required', 'This move needs its form.', { gate: { key: 'cancelled', supported: true, requires: ['category'] } }))
+  assert.deepEqual([required.kind, required.refresh, required.disableDragging], ['formRequired', 'none', false])
+  assert.deepEqual(required.gate, { key: 'cancelled', supported: true, requires: ['category'] })
+
+  const invalid = classifyMoveError(err(400, 'move_form_invalid', 'The form is not valid.', { fields: { reason: [{ code: 'option_disabled' }], note: [{ code: 'required' }] } }))
+  assert.deepEqual([invalid.kind, invalid.refresh], ['formInvalid', 'none'])
+  assert.deepEqual(invalid.fields, { reason: 'option_disabled', note: 'required' })
+
+  // unknown_field is a contract mismatch, not a correctable field error (review L4).
+  const unknown = classifyMoveError(err(400, 'unknown_field', 'Unknown form field(s): x.'))
+  assert.deepEqual([unknown.kind, unknown.refresh, unknown.fields], ['formUnsupported', 'none', undefined])
+  assert.equal(unknown.message, "This move's form doesn't match what the server expects, so the lead was not moved. Reload the page and try again.")
+
+  const mismatch = classifyMoveError(err(409, 'gate_mismatch', 'Server words.', { gate: { key: 'cancelled', requires: [] } }))
+  assert.deepEqual([mismatch.kind, mismatch.refresh], ['gateMismatch', 'boardsAndViews'])
+
+  const conflict = classifyMoveError(err(409, 'request_id_conflict', 'That request id was used for another move.'))
+  assert.deepEqual([conflict.kind, conflict.refresh, conflict.message], ['requestConflict', 'none', 'That request id was used for another move.'])
+})
+
+test('keepsDialogOpen: only a refused form or a request id conflict keep the dialog', () => {
+  const kinds = (e) => keepsDialogOpen(classifyMoveError(e))
+  assert.equal(kinds(err(400, 'move_form_invalid', 'x', { fields: { category: [{ code: 'required' }] } })), true)
+  assert.equal(kinds(err(400, 'unknown_field')), false, 'a contract refusal closes the dialog (resubmitting would repeat it)')
+  assert.equal(kinds(err(409, 'request_id_conflict')), true)
+  for (const e of [err(409, 'version_conflict', 'c', { currentVersion: 5 }), new ApiError('No.', 403), err(404, 'lead_not_found'), err(409, 'gate_mismatch'), err(409, 'move_form_required'), err(400, 'invalid_request')]) {
+    assert.equal(kinds(e), false, e.code ?? e.status)
+  }
+})
+
+test('runMove (gated): refusals roll back with the classified refresh; nothing is retried', async () => {
+  const cases = [
+    [err(400, 'move_form_invalid', 'x', { fields: { reason: [{ code: 'option_disabled' }] } }), ['rolledBack']],
+    [err(409, 'request_id_conflict'), ['rolledBack']],
+    [err(400, 'unknown_field'), ['rolledBack']],
+    [err(409, 'gate_mismatch'), ['rolledBack', 'refreshBoards', 'refreshViews']],
+    [err(409, 'version_conflict', 'Changed.', { currentVersion: 7 }), ['rolledBack', 'refreshViews']],
+    [new ApiError('No.', 403), ['rolledBack']],
+    [err(404, 'lead_not_found'), ['rolledBack', 'refreshViews']],
+  ]
+  for (const [error, expected] of cases) {
+    const api = fakeApi({ post: async () => { throw error } })
+    const { log, fx } = effects(api)
+    const outcome = await runMove(gatedAttempt, fx)
+    const label = error.code ?? String(error.status)
+    assert.equal(outcome.kind, 'refused', label)
+    assert.deepEqual(log, expected, label)
+    assert.equal(api.posts.length, 1, label)
+    assert.equal(api.gets.length, 0, label)
+  }
 })

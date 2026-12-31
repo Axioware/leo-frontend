@@ -8,11 +8,18 @@
  *   - 200 answers the lead detail with its new version; the backend locks the lead row, checks the
  *     version, and writes the stage history and event in one transaction;
  *   - the backend is the only authority on gates: nothing here predicts or restricts a gated move.
- *     A 409 gate refusal is a failure like any other, never a success.
+ *     A 409 gate refusal is a failure like any other, never a success;
+ *   - D2.2c: a gated move carries its `form` and a `request_id` (the board's dialog collects them
+ *     BEFORE the move starts; see move-forms.ts). It goes through this same pipeline: one POST, the
+ *     same overlay, the same reconciliation (a gated move raises the version by exactly one, like any
+ *     move). The request id is kept with the attempt; nothing here ever sends the POST again;
+ *   - a success is confirmed at the stage the returned lead is on (normally the target).
  *
  * Rules kept here:
- *   - only a regular stage column is a destination; the Sales hand-off column never is, and its
- *     cards (Operations deals) are never moved from the Sales board;
+ *   - a regular stage column is a destination; the Sales hand-off column is one only when it accepts
+ *     a hand-off (D2.2c-4: `acceptsHandoff`, set by board-view from the server's entry gate and the
+ *     hand-off rule), and a drop on it opens the hand-off form first. Its cards (Operations deals)
+ *     are never moved from the Sales board;
  *   - the optimistic move lives in an OVERLAY next to the server data, never in the query cache:
  *     rollback is dropping the entry, and fresh server data replaces everything;
  *   - a lead with an entry in the overlay is locked: no second move is started for it, until its
@@ -35,7 +42,8 @@
 import { fetchLead, moveLead, type LeadPoster } from '../services/api/leads.ts'
 import type { BoardGetter } from '../services/api/boards.ts'
 import type { BoardCardModel } from './board-adapter.ts'
-import type { LeadDetail, MoveGate } from '../types/api/lead.ts'
+import { fieldErrorsOf, type FieldErrors } from './move-forms.ts'
+import type { LeadDetail, MoveFormSubmission, MoveGate } from '../types/api/lead.ts'
 
 // --- drop targets -------------------------------------------------------------------------------
 
@@ -44,21 +52,27 @@ export interface MoveColumn {
   /** The stage id, or 'handoff'. */
   id: string
   kind: 'stage' | 'handoff'
+  /**
+   * D2.2c-4, the hand-off column only: a card dropped here is handed off to Operations (the server
+   * publishes a supported Under Contract entry gate and this board is a Sales board). Absent: no.
+   */
+  acceptsHandoff?: boolean
 }
 
 export type DropDecision =
   | { ok: true; stageId: string }
   | { ok: false; reason: 'noTarget' | 'fromHandoff' | 'handoff' | 'sameColumn' }
 
-/** Whether a column accepts dropped cards: regular stage columns only, never the hand-off. */
-export const isDropTarget = (column: MoveColumn) => column.kind === 'stage'
+/** Whether a column accepts dropped cards: regular stage columns, and the hand-off column when it accepts a hand-off. */
+export const isDropTarget = (column: MoveColumn) => column.kind === 'stage' || (column.kind === 'handoff' && column.acceptsHandoff === true)
 
 /** Whether a card shown in `column` may be picked up at all (hand-off cards never). */
 export const isDraggableFrom = (column: MoveColumn) => column.kind === 'stage'
 
 /**
  * Whether dropping a card from `from` on `to` is a stage move to send. Dropping on its own column
- * does nothing (there is no reordering in API mode), and the hand-off is neither a source nor a target.
+ * does nothing (there is no reordering in API mode). The hand-off column is never a source, and a
+ * target only when it accepts a hand-off (then `stageId` is 'handoff': the page resolves the stage).
  */
 export function dropDecision(from: MoveColumn | null | undefined, to: MoveColumn | null | undefined): DropDecision {
   if (!from || !to) return { ok: false, reason: 'noTarget' }
@@ -268,6 +282,14 @@ export type MoveFailureKind =
   | 'conflict' // 409 version_conflict
   | 'gate' // 409 move_form_unavailable
   | 'hold' // 409 pre_operation_hold_off
+  | 'formRequired' // 409 move_form_required: a supported gate, sent without its form (D2.2c)
+  | 'formInvalid' // 400 move_form_invalid: the form was refused (D2.2c); `fields` per field
+  | 'formUnsupported' // 400 unknown_field: the form does not match the server's contract (D2.2c); not correctable in the dialog
+  | 'gateMismatch' // 409 gate_mismatch: the form does not match the server's gate (the board changed) (D2.2c)
+  | 'requestConflict' // 409 request_id_conflict: the request id was already used differently (D2.2c)
+  | 'automationOnly' // 409 stage_automation_only: the destination is filled by automation only (D1a-2a)
+  | 'seatHeld' // 409 seat_already_held: a hand-off chose another member for a seat this lead already has (D2.2c-3); `fields` per seat
+  | 'handoffRefused' // 409 deal_already_open / recontract_not_supported: this lead cannot be handed off now (D2.2c-3)
   | 'sessionEnded' // 401 after the session's own refresh and retry
   | 'ambiguous' // the move may or may not have been applied
 
@@ -279,7 +301,12 @@ export interface MoveFailure {
   /** Stop offering moves for the rest of the session (the server refused the permission). */
   disableDragging: boolean
   gate?: MoveGate
+  /** formInvalid: the backend's code per field (move_form_invalid). */
+  fields?: FieldErrors
 }
+
+/** Refusals the gated-move dialog shows itself and stays open for (the user corrects and submits again). */
+export const keepsDialogOpen = (failure: MoveFailure) => failure.kind === 'formInvalid' || failure.kind === 'requestConflict' || failure.kind === 'seatHeld'
 
 const ACRONYMS: Record<string, string> = { arv: 'ARV', tc: 'TC', mao: 'MAO' }
 
@@ -293,7 +320,7 @@ const failure = (kind: MoveFailureKind, message: string, refresh: MoveFailure['r
 
 /** How a failed move POST is handled. Every refusal rolls the card back; only 'ambiguous' is reconciled. */
 export function classifyMoveError(error: unknown): MoveFailure {
-  const e = error as { status?: unknown; code?: unknown; detail?: unknown; gate?: unknown } | null
+  const e = error as { status?: unknown; code?: unknown; detail?: unknown; gate?: unknown; fields?: unknown } | null
   const status = e && typeof e.status === 'number' ? e.status : 0
   const code = e && typeof e.code === 'string' ? e.code : ''
   // No answer, a server failure, or an answer that could not be read: the commit is unknown.
@@ -314,6 +341,40 @@ export function classifyMoveError(error: unknown): MoveFailure {
     const detail = detailOf(e, "This move needs a form that isn't available yet, so the lead was not moved.")
     const needs = gate && gate.requires.length ? ` It requires: ${gate.requires.map(requirementLabel).join(', ')}.` : ''
     return failure('gate', `${detail}${needs}`, 'none', gate ? { gate } : {})
+  }
+  if (status === 409 && code === 'move_form_required') {
+    const gate = e?.gate as MoveGate | undefined
+    return failure('formRequired', detailOf(e, 'This move needs its form, so the lead was not moved.'), 'none', gate ? { gate } : {})
+  }
+  if (status === 409 && code === 'gate_mismatch') {
+    const gate = e?.gate as MoveGate | undefined
+    return failure('gateMismatch', "This move's form no longer matches the board, so the lead was not moved. The board was refreshed.", 'boardsAndViews', gate ? { gate } : {})
+  }
+  if (status === 409 && code === 'request_id_conflict') {
+    return failure('requestConflict', detailOf(e, 'This submission conflicts with an earlier one, so the lead was not moved. Submit again.'))
+  }
+  if (status === 400 && code === 'move_form_invalid') {
+    return failure('formInvalid', detailOf(e, "The form wasn't accepted, so the lead was not moved."), 'none', { fields: fieldErrorsOf(e?.fields as Record<string, unknown> | undefined) })
+  }
+  if (status === 400 && code === 'unknown_field') {
+    // A contract mismatch (this page sent a field the server does not know): sending the same form
+    // again would be refused again, so it is a definite refusal that closes the dialog.
+    return failure('formUnsupported', "This move's form doesn't match what the server expects, so the lead was not moved. Reload the page and try again.")
+  }
+  if (status === 409 && code === 'seat_already_held') {
+    // A definite refusal (nothing stored): the dialog stays open on the seat fields it names.
+    const fields = fieldErrorsOf(e?.fields as Record<string, unknown> | undefined)
+    return failure('seatHeld', detailOf(e, 'A chosen seat already has a different holder, so the lead was not moved.'), 'none', { fields })
+  }
+  if (status === 409 && code === 'deal_already_open') {
+    return failure('handoffRefused', 'This lead already has an open deal, so it was not handed off again. The board was refreshed.', 'views')
+  }
+  if (status === 409 && code === 'recontract_not_supported') {
+    return failure('handoffRefused', 'This lead had a deal before, and contracting it again is not supported, so it was not moved. The board was refreshed.', 'views')
+  }
+  if (status === 409 && code === 'stage_automation_only') {
+    // The board list says which stages these are (manual_move); it is read again in case it changed.
+    return failure('automationOnly', detailOf(e, 'Leads enter that stage through automation only, so the lead was not moved.'), 'boardsAndViews')
   }
   if (status === 409 && code === 'pre_operation_hold_off') {
     const gate = e?.gate as MoveGate | undefined
@@ -351,11 +412,18 @@ export function reconcileMove(
 export interface MoveAttempt {
   companyId: string
   leadId: string
-  /** The current board: the move's source and target board (drag and drop never leaves the board). */
+  /**
+   * The destination board, sent as `board` and checked by reconciliation. A board drag never leaves
+   * its board (source = destination); a Lead Detail stage-picker move (D1a-2) may go to another board.
+   */
   boardId: string
   fromStageId: string
   toStageId: string
   expectedVersion: number
+  /** D2.2c: the gate's form (a gated move); absent for a plain move. */
+  form?: MoveFormSubmission
+  /** D2.2c: the submission's request id (sent with the form); kept with the attempt, never regenerated here. */
+  requestId?: string
 }
 
 export type MoveOutcome =
@@ -392,7 +460,11 @@ export interface MoveEffects {
 export async function runMove(attempt: MoveAttempt, fx: MoveEffects): Promise<MoveOutcome> {
   let lead: LeadDetail
   try {
-    lead = await moveLead(fx.post, attempt.companyId, attempt.leadId, { expected_version: attempt.expectedVersion, board: attempt.boardId, stage: attempt.toStageId })
+    lead = await moveLead(fx.post, attempt.companyId, attempt.leadId, {
+      expected_version: attempt.expectedVersion, board: attempt.boardId, stage: attempt.toStageId,
+      ...(attempt.form ? { form: attempt.form } : {}),
+      ...(attempt.form && attempt.requestId ? { request_id: attempt.requestId } : {}),
+    })
   } catch (error) {
     const failed = classifyMoveError(error)
     if (failed.kind === 'ambiguous') return reconcileAmbiguous(attempt, fx)
@@ -401,7 +473,9 @@ export async function runMove(attempt: MoveAttempt, fx: MoveEffects): Promise<Mo
     if (failed.refresh !== 'none') fx.refreshViews()
     return { kind: 'refused', failure: failed }
   }
-  fx.confirmed(lead.version, attempt.toStageId)
+  // Confirmed where the server says the lead is: normally the target, but a replayed submission
+  // (D2.2c) answers the lead's CURRENT detail, which may have moved on since.
+  fx.confirmed(lead.version, lead.stage?.id ?? attempt.toStageId)
   fx.refreshViews()
   return { kind: 'moved', version: lead.version, confirmedBy: 'response' }
 }

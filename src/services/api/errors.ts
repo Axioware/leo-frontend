@@ -1,6 +1,6 @@
 /**
  * The backend answers errors as `{detail, code}`, plus `fields` (validation), `current_version`
- * (version conflicts) and `gate` (a refused stage move: `{key, requires}`). `ApiError` keeps only those, never the request, its headers or its body,
+ * (version conflicts) and `gate` (a refused stage move: `{key, requires, supported?}`). `ApiError` keeps only those, never the request, its headers or its body,
  * so a token can never end up in an error message or a log.
  *
  * Relative imports only (no `@/` alias): this module is also loaded by the Node test runner.
@@ -14,7 +14,7 @@ export class ApiError extends Error {
   readonly fields?: Record<string, unknown>
   readonly currentVersion?: number
   readonly retryAfter?: number
-  /** A refused stage move's gate (409 move_form_unavailable / pre_operation_hold_off); absent otherwise. */
+  /** A refused stage move's gate (409 move_form_unavailable / pre_operation_hold_off / move_form_required / gate_mismatch); absent otherwise. */
   readonly gate?: MoveGate
 
   constructor(
@@ -34,12 +34,15 @@ export class ApiError extends Error {
   }
 }
 
-/** `{key, requires}` exactly as the backend shapes it (a string key and a list of strings), else undefined. */
+/**
+ * `{key, requires}` (plus `supported` when the backend sends it) exactly as the backend shapes it (a
+ * string key and a list of strings), else undefined.
+ */
 function gateOf(value: unknown): MoveGate | undefined {
   if (!value || typeof value !== 'object') return undefined
-  const { key, requires } = value as Record<string, unknown>
+  const { key, requires, supported } = value as Record<string, unknown>
   if (typeof key !== 'string' || !Array.isArray(requires) || !requires.every((r) => typeof r === 'string')) return undefined
-  return { key, requires: [...requires] }
+  return typeof supported === 'boolean' ? { key, requires: [...requires], supported } : { key, requires: [...requires] }
 }
 
 const FALLBACK: Record<number, string> = {

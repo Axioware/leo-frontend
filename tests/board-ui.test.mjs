@@ -52,13 +52,22 @@ const card = (id, number, over = {}) => ({
   seats: [{ role: 'sales_rep', membership_id: 'm-1', assigned_at: '2026-12-20T10:00:00Z' }], tags: [],
   asking_price: null, archived_at: null, created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-21T10:00:00Z', version: 3, ...over,
 })
-const boardItem = (id, key, name, kind, position) => ({ id, key, name, kind, position, built_in: true, is_active: true, stages: [] })
-// The backend's order: kind, then position (operations first).
+/** A stage of GET boards/ as StageSerializer shapes it (manual_move: false only for AI-only columns). */
+const stageItem = (id, key, name, position, over = {}) => ({ id, key, name, position, color: '', built_in: true, is_protected: false, is_active: true, manual_move: true, move_restriction: null, ...over })
+// D1a-2b: move_restriction exactly as the backend sends it for its three restricted stages.
+const AI_ONLY = (name) => ({ manual_move: false, move_restriction: { kind: 'automation_only', code: 'stage_automation_only', gate: null, detail: `Leads enter ${name} through automation only.` } })
+const HOLD_DETAIL = 'Moves into Under Contract, Pre Operation are refused while Pre-Operation hold is off.'
+const HELD = { move_restriction: { kind: 'operational_hold', code: 'pre_operation_hold_off', gate: 'pre_operation_hold', detail: HOLD_DETAIL } }
+const boardItem = (id, key, name, kind, position, stages = []) => ({ id, key, name, kind, position, built_in: true, is_active: true, stages })
+// The backend's order: kind, then position (operations first). Stage ids match VIEWS.
 const BOARDS = [
-  boardItem(OPS_UC, 'under_contract', 'Under Contract', 'operations', 4),
-  boardItem(OPS_CLOSED, 'closed', 'Closed', 'operations', 6),
-  boardItem(MARKET, 'on_market', 'On Market', 'sales', 1),
-  boardItem(ACTIVE, 'active_leads', 'Active Leads', 'sales', 0),
+  boardItem(OPS_UC, 'under_contract', 'Under Contract', 'operations', 4, [stageItem('op-uc', 'under_contract', 'Under Contract', 0), stageItem('op-esc', 'in_escrow', 'In Escrow', 7)]),
+  boardItem(OPS_CLOSED, 'closed', 'Closed', 'operations', 6, [stageItem('op-closed', 'closed', 'Closed', 0)]),
+  boardItem(MARKET, 'on_market', 'On Market', 'sales', 1, [stageItem('st-m-new', 'new_leads', 'Market New Leads', 0)]),
+  boardItem(ACTIVE, 'active_leads', 'Active Leads', 'sales', 0, [
+    stageItem('st-new', 'new_leads', 'New Leads', 0), stageItem('st-disc', 'discovery', 'Discovery', 1),
+    stageItem('st-pre', 'under_contract_pre_operation', 'Under Contract, Pre Operation', 6, HELD),
+  ]),
 ]
 const sort = { active: 'newest', options: [{ key: 'newest', label: 'Newest first' }] }
 const salesTabs = [
@@ -119,6 +128,8 @@ async function openApp(opts = {}) {
     offline: false, failedOffline: [],
     boards: opts.boards ?? BOARDS, views: opts.views ?? VIEWS, onView: opts.onView ?? null, onPage: opts.onPage ?? null, onTags: opts.onTags ?? null,
     onMove: opts.onMove ?? null, onLead: opts.onLead ?? null,
+    // D2.2c: GET move-forms/ (`onForms(n)` may answer instead of `moveForms`).
+    formCalls: 0, moveForms: opts.moveForms ?? null, onForms: opts.onForms ?? null,
   }
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, ...(opts.timezoneId ? { timezoneId: opts.timezoneId } : {}) })
   const page = await context.newPage()
@@ -133,9 +144,14 @@ async function openApp(opts = {}) {
     if (state.offline) { state.failedOffline.push(`${req.method()} ${p}`); return route.abort('internetdisconnected').catch(() => {}) }
     state.calls.push(`${req.method()} ${p}${url.search}`)
     // A request the page has cancelled can no longer be answered: ignore that.
-    const reply = (status, body) => route.fulfill({ status, headers: { ...cors, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {})
+    const reply = (status, body, headers = {}) => route.fulfill({ status, headers: { ...cors, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }).catch(() => {})
     if (p === '/api/v1/auth/login/') return reply(200, { access: 'ACCESS', refresh: 'REFRESH' })
-    if (p === '/api/v1/auth/refresh/') { state.refreshCalls += 1; return reply(200, { access: opts.refreshAccess ?? 'ACCESS', refresh: 'REFRESH' }) } // a page reload restores the session
+    if (p === '/api/v1/auth/refresh/') {
+      state.refreshCalls += 1
+      const custom = opts.onRefresh ? await opts.onRefresh(state.refreshCalls) : null // D1a-1: session expiry
+      if (custom) return reply(custom.status, custom.body)
+      return reply(200, { access: opts.refreshAccess ?? 'ACCESS', refresh: 'REFRESH' }) // a page reload restores the session
+    }
     if (p === '/api/v1/auth/me/') return reply(200, { id: 'u1', email: 'a@example.com', first_name: 'Ava', last_name: 'Test', full_name: 'Ava Test', phone: '', email_verified: true, created_at: '2026-01-01T00:00:00Z', last_login: null })
     if (p === '/api/v1/auth/me/workspaces/') return reply(200, [{ id: CID, name: 'Test Co', slug: 'test-co', status: 'active', timezone: 'UTC' }])
     if (p === `/api/v1/companies/${CID}/me/`) return reply(200, { company: { id: CID, name: 'Test Co', slug: 'test-co', status: 'active', timezone: 'UTC' }, membership: { id: 'm-1', access_level: 'admin', joined_at: null }, permissions: opts.permissions ?? VIEW_ONLY })
@@ -169,7 +185,13 @@ async function openApp(opts = {}) {
       state.moveCalls.push(call)
       const answer = state.onMove ? await state.onMove(call, state.moveCalls.length) : null
       if (answer === 'drop') return route.abort('connectionfailed').catch(() => {})
-      return answer ? reply(answer.status, answer.body) : reply(404, { detail: 'No such lead.', code: 'lead_not_found' })
+      return answer ? reply(answer.status, answer.body, answer.headers) : reply(404, { detail: 'No such lead.', code: 'lead_not_found' })
+    }
+    if (p === `/api/v1/companies/${CID}/move-forms/` && req.method() === 'GET') {
+      state.formCalls += 1
+      const custom = state.onForms ? await state.onForms(state.formCalls) : null
+      if (custom) return reply(custom.status, custom.body)
+      return state.moveForms ? reply(200, state.moveForms) : reply(404, { detail: 'Not found.', code: 'not_found' })
     }
     const lead = new RegExp(`^/api/v1/companies/${CID}/leads/([^/]+)/$`).exec(p)
     if (lead && req.method() === 'GET') {
@@ -260,12 +282,12 @@ test('cards draw only supported fields, keep the exact asking price, and never o
   assert.doesNotMatch(text, /Open|After hours|Scheduled Close|calls|Bot/i)
   assert.equal(await jane.locator('img, [class*="rounded-full"][class*="ring"]').count(), 0, 'no seat avatars')
 
+  // D1a-1: a card opens the API-backed lead page for that lead id, never the mock lead page.
   await jane.click()
-  await page.getByRole('dialog').waitFor()
-  assert.match(await page.getByRole('dialog').innerText(), /Lead detail isn't connected yet[\s\S]*lead #1042/)
-  assert.equal(new URL(page.url()).pathname, '/pipeline', 'no navigation to the mock lead page')
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
-  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  await page.waitForURL((u) => u.pathname === '/leads/L1')
+  await page.getByTestId('lead-notice').waitFor() // this fake backend has no lead L1: 404
+  assert.equal(await page.getByRole('heading', { name: 'Lead not found' }).count(), 1)
+  assert.equal(await page.getByRole('tablist', { name: 'Lead sections' }).count(), 0, 'no demo lead page')
   await context.close()
 })
 
@@ -379,18 +401,19 @@ test('switching boards never shows the previous board as the new one while it lo
   await context.close()
 })
 
-test('API mode: /leads/:id never shows a demo lead; it says details are not connected and links back to the boards', async () => {
+test('API mode: /leads/:id never shows a demo lead; an unknown id is "Lead not found" from the server, with links back to the boards', async () => {
   const { context, page, state, errors } = await openApp()
   await signInTo(page, '/pipeline')
   await page.locator('[data-column-id="st-new"]').waitFor()
 
-  // ld_0001 is a real demo lead id: in demo mode it opens a full lead page.
+  // ld_0001 is a real demo lead id: in demo mode it opens a full lead page. In API mode the server decides.
   await page.goto(`${BASE}/leads/ld_0001`)
-  await page.getByRole('heading', { name: "Lead detail isn't connected yet" }).waitFor()
+  await page.getByRole('heading', { name: 'Lead not found' }).waitFor()
   assert.equal(await page.getByRole('tablist', { name: 'Lead sections' }).count(), 0, 'no demo lead page')
   for (const name of ['Deal', 'Conversation', 'Tools']) assert.equal(await page.getByRole('tab', { name, exact: true }).count(), 0)
-  assert.doesNotMatch(await page.locator('#content').innerText(), /Lead not found|Reset demo data/)
-  assert.ok(!state.calls.some((c) => c.includes('/leads/')), 'no lead request is made either')
+  assert.doesNotMatch(await page.locator('#content').innerText(), /Reset demo data/)
+  assert.deepEqual(state.leadCalls, [{ leadId: 'ld_0001' }], 'one read of that id, in the signed-in company (no retry for a 404)')
+  assert.ok(state.calls.includes(`GET /api/v1/companies/${CID}/leads/ld_0001/`))
 
   await page.getByRole('link', { name: 'Back to Sales' }).click()
   await page.waitForURL((u) => u.pathname === '/pipeline')
@@ -1448,15 +1471,14 @@ test('D2.2b Enter during a keyboard drag does not open the lead; Escape cancels;
   await page.waitForTimeout(120)
   await page.keyboard.press('Enter')
   await page.waitForTimeout(250)
-  assert.equal(await page.getByRole('dialog').count(), 0, 'no lead opened mid-drag')
+  assert.equal(new URL(page.url()).pathname, '/pipeline', 'no lead opened mid-drag (D1a-1: opening a lead navigates to it)')
   await page.keyboard.press('Escape')
   await page.waitForTimeout(150)
   assert.equal(state.moveCalls.length, 0, 'cancelled: nothing sent')
   assert.deepEqual(await colCards(page, 'st-new'), ['L1', 'L2'])
   await page.locator('[data-card-id="L2"]').focus()
   await page.keyboard.press('Enter')
-  await page.getByRole('dialog').waitFor()
-  assert.match(await page.getByRole('dialog').innerText(), /lead #1041/)
+  await page.waitForURL((u) => u.pathname === '/leads/L2')
   await context.close()
 })
 
@@ -1589,5 +1611,1347 @@ test('D2.2b two unresolved leads are followed up independently', async () => {
   await until(async () => (await pending(page)).join() === 'L1', 'L2 released, L1 still locked')
   assert.equal(state.leadCalls.filter((c) => c.leadId === 'L1').length, 3, 'one follow-up each')
   assert.equal(state.moveCalls.length, 2)
+  await context.close()
+})
+
+// --- D2.2c: the Cancelled gated move (Operations board "Canceled & Stuck") ----------------------
+
+const OPS_CANC = '0b000000-0000-4000-8000-000000000009'
+const RS = ref('op-rs', 'resolved_soon', 'Resolved Soon')
+const CANC = ref('op-canc', 'cancelled', 'Cancelled')
+const CANC_BOARD = ref(OPS_CANC, 'canceled_and_stuck', 'Canceled & Stuck')
+const CANC_BOARDS = [boardItem(OPS_CANC, 'canceled_and_stuck', 'Canceled & Stuck', 'operations', 0, [stageItem('op-rs', 'resolved_soon', 'Resolved Soon', 0), stageItem('op-canc', 'cancelled', 'Cancelled', 2)]), ...BOARDS]
+const GATE_HINT = { key: 'cancelled', supported: true }
+const opsCard = (id, number, stage, version = 3) => card(id, number, { board: CANC_BOARD, stage, version })
+const cancView = ({ moved = false } = {}) => ({
+  board: { id: OPS_CANC, key: 'canceled_and_stuck', name: 'Canceled & Stuck', kind: 'operations', position: 0 }, page_size: 50, sort, header_total: 3,
+  tabs: [{ id: OPS_CANC, key: 'canceled_and_stuck', name: 'Canceled & Stuck', kind: 'operations', position: 0, count: 3 }],
+  columns: [
+    { id: 'op-rs', key: 'resolved_soon', name: 'Resolved Soon', color: '#64748b', position: 0, count: moved ? 1 : 2, next_cursor: null, move_gate: null, entry_gate: null,
+      cards: moved ? [opsCard('C2', 802, RS)] : [opsCard('C1', 801, RS), opsCard('C2', 802, RS)] },
+    { id: 'op-stuck', key: 'stuck', name: 'Stuck', color: '#f59e0b', position: 1, count: 0, next_cursor: null, move_gate: null, entry_gate: null, cards: [] },
+    { id: 'op-canc', key: 'cancelled', name: 'Cancelled', color: '#ef4444', position: 4, count: moved ? 2 : 1, next_cursor: null, move_gate: GATE_HINT, entry_gate: null,
+      cards: moved ? [opsCard('C1', 801, CANC, 4), opsCard('C9', 809, CANC)] : [opsCard('C9', 809, CANC)] },
+  ],
+  handoff: null, financials: { supported: false },
+})
+const uid = (n) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`
+const fopt = (n, key, label, over = {}) => ({ id: uid(n), key, label, parent_id: null, requires_note: false, requires_reason: false, ...over })
+const SELLER = fopt(1, 'seller_issues', 'Seller Issues', { requires_reason: true })
+const TITLE = fopt(2, 'title_issues', 'Title Issues')
+const R_PRICE = fopt(11, 'price', 'Price too low', { parent_id: SELLER.id })
+const R_MIND = fopt(12, 'changed_mind', 'Changed mind', { parent_id: SELLER.id })
+const R_OTHER = fopt(13, 'other', 'Other', { parent_id: SELLER.id, requires_note: true })
+const formsWith = (reasons = [R_PRICE, R_MIND, R_OTHER]) => ({
+  gates: [
+    { key: 'cold', supported: true, refusal_code: null, form: null },
+    { key: 'dead', supported: true, refusal_code: null, form: null },
+    { key: 'cancelled', supported: true, refusal_code: null, form: { fields: [
+      { name: 'category', type: 'choice', required: 'yes', required_when: null, otherwise_required: null, depends_on: null, options: [SELLER, TITLE] },
+      { name: 'reason', type: 'choice', required: 'conditional', required_when: { field: 'category', option_flag: 'requires_reason' }, otherwise_required: 'no', depends_on: 'category', options: reasons },
+      { name: 'note', type: 'text', required: 'conditional', required_when: { field: 'reason', option_flag: 'requires_note' }, otherwise_required: 'no', depends_on: null, options: null },
+    ] } },
+  ],
+})
+const cancLead = (version = 4, stage = CANC) => ({ ...leadDetail('C1', 801, stage, version), board: CANC_BOARD })
+const CANCELLED = { status: 200, body: cancLead() }
+const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const dialog = (page) => page.getByTestId('gated-move-dialog')
+const optionLabels = (page, name) => dialog(page).locator(`[data-field="${name}"] option`).evaluateAll((els) => els.map((e) => e.textContent))
+const choose = (page, name, label) => dialog(page).locator(`[data-field="${name}"] select`).selectOption({ label })
+const fieldShown = (page, name) => dialog(page).locator(`[data-field="${name}"]`).count()
+const fieldError = (page, name) => dialog(page).locator(`[data-field="${name}"] [role="alert"]`).innerText()
+const submitDialog = (page) => dialog(page).getByRole('button', { name: 'Move lead' }).click()
+
+/** The Canceled & Stuck board, whose overview shows C1 in Cancelled once a move was answered 200. */
+async function cancApp(onMove, extra = {}) {
+  const box = { moved: false }
+  const app = await openApp({
+    permissions: EDITOR, boards: CANC_BOARDS, views: { ...VIEWS, [OPS_CANC]: cancView() }, moveForms: formsWith(),
+    onView: async (boardId) => (boardId === OPS_CANC && box.moved ? { status: 200, body: cancView({ moved: true }) } : null),
+    onMove: async (call, n) => {
+      const answer = await onMove(call, n)
+      if (answer && answer !== 'drop' && answer.status === 200) box.moved = true
+      return answer
+    },
+    ...extra,
+  })
+  await signInTo(app.page, '/transactions')
+  await app.page.locator('[data-card-id="C1"]').waitFor()
+  return { ...app, box }
+}
+
+test('D2.2c a drop on Cancelled opens "Move to Cancelled" with the server form; nothing moves or is sent until submit', async () => {
+  const g = gate()
+  const { context, page, state, errors } = await cancApp(async () => { await g.promise; return CANCELLED })
+  const demoBefore = await crmStore(page)
+  await pointerMove(page, 'C1', 'op-canc')
+  await dialog(page).waitFor()
+  assert.equal(await dialog(page).getByRole('heading').innerText(), 'Move to Cancelled')
+  assert.match(await dialog(page).innerText(), /Lead #801 to Cancelled\./)
+  assert.equal(state.moveCalls.length, 0, 'no POST while the dialog is open')
+  assert.deepEqual(await pending(page), [], 'no optimistic move while the dialog is merely open')
+  assert.deepEqual(await colCards(page, 'op-rs'), ['C1', 'C2'])
+  assert.deepEqual([await colCount(page, 'op-rs'), await colCount(page, 'op-canc')], ['2', '1'])
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'the categories from the server')
+  assert.deepEqual(await optionLabels(page, 'category'), ['Choose…', 'Seller Issues', 'Title Issues'])
+  assert.equal(await fieldShown(page, 'reason'), 0, 'no reason before a category')
+  assert.equal(state.formCalls, 1)
+
+  await choose(page, 'category', 'Seller Issues')
+  assert.deepEqual(await optionLabels(page, 'reason'), ['Choose…', 'Price too low', 'Changed mind', 'Other'], 'reasons of that category only')
+  await choose(page, 'category', 'Title Issues')
+  assert.equal(await fieldShown(page, 'reason'), 0, 'Title Issues has no reasons')
+  await dialog(page).locator('[data-field="note"] textarea').fill('  Lien found  ')
+  await submitDialog(page)
+
+  await page.locator('[data-column-id="op-canc"] [data-card-id="C1"][data-pending="true"]').waitFor()
+  assert.equal(state.moveCalls.length, 1)
+  const { body } = state.moveCalls[0]
+  assert.deepEqual(Object.keys(body), ['expected_version', 'board', 'stage', 'form', 'request_id'])
+  assert.deepEqual({ ...body, request_id: 'x' }, { expected_version: 3, board: OPS_CANC, stage: 'op-canc', form: { gate: 'cancelled', category: TITLE.id, reason: null, note: 'Lien found' }, request_id: 'x' })
+  assert.match(body.request_id, UUID4)
+
+  g.open()
+  await until(async () => (await dialog(page).count()) === 0, 'the dialog closes')
+  await until(async () => (await colCount(page, 'op-canc')) === '2', 'the server counts after the refetch')
+  assert.deepEqual(await colCards(page, 'op-rs'), ['C2'])
+  assert.deepEqual(await colCards(page, 'op-canc'), ['C1', 'C9'])
+  assert.deepEqual(await pending(page), [])
+  await until(async () => /Moved to Cancelled/.test(await toastText(page)), 'the success message')
+  assert.equal(state.moveCalls.length, 1)
+  assert.equal(await crmStore(page), demoBefore, 'API mode never writes the demo CRM store')
+  assert.deepEqual(state.unexpected, [])
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2c a keyboard drop opens the dialog too; Cancel closes it with no change; reopening starts empty', async () => {
+  const { context, page, state, errors } = await cancApp(async () => CANCELLED)
+  await keyboardMove(page, 'C1', 2)
+  await dialog(page).waitFor()
+  assert.equal(state.moveCalls.length, 0)
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'loaded')
+  await choose(page, 'category', 'Seller Issues')
+  await choose(page, 'reason', 'Other')
+  await dialog(page).locator('[data-field="note"] textarea').fill('draft')
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click()
+  await until(async () => (await dialog(page).count()) === 0, 'closed')
+  assert.deepEqual(await colCards(page, 'op-rs'), ['C1', 'C2'], 'nothing moved')
+  assert.deepEqual(await pending(page), [])
+  assert.equal(state.moveCalls.length, 0, 'nothing sent')
+  assert.deepEqual(await draggables(page), ['C1', 'C2', 'C9'], 'still draggable')
+
+  await keyboardMove(page, 'C1', 2)
+  await dialog(page).waitFor()
+  await until(async () => state.formCalls === 2, 'the definitions are read again on open')
+  assert.equal(await dialog(page).locator('[data-field="category"] select').inputValue(), '', 'a fresh form')
+  assert.equal(await dialog(page).locator('[data-field="note"] textarea').inputValue(), '')
+  await page.keyboard.press('Escape')
+  await until(async () => (await dialog(page).count()) === 0, 'Escape closes it')
+  assert.equal(state.moveCalls.length, 0)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2c required fields are checked before sending; a category change clears reason and note', async () => {
+  const { context, page, state } = await cancApp(async () => CANCELLED)
+  await pointerMove(page, 'C1', 'op-canc')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'loaded')
+  assert.equal(await dialog(page).getByRole('button', { name: 'Move lead' }).isEnabled(), true, 'the button stays enabled while incomplete')
+  await submitDialog(page)
+  assert.equal(await fieldError(page, 'category'), 'Choose a category.')
+  await choose(page, 'category', 'Seller Issues')
+  assert.match(await dialog(page).locator('[data-field="reason"] label').textContent(), /\(required\)/)
+  await submitDialog(page)
+  assert.equal(await fieldError(page, 'reason'), 'Choose a reason.')
+  await choose(page, 'reason', 'Other')
+  assert.match(await dialog(page).locator('[data-field="note"] label').textContent(), /\(required\)/, 'Other requires a note')
+  await dialog(page).locator('[data-field="note"] textarea').fill('   ')
+  await submitDialog(page)
+  assert.equal(await fieldError(page, 'note'), 'Enter a note.')
+  assert.equal(state.moveCalls.length, 0, 'nothing sent while required fields are empty')
+
+  await dialog(page).locator('[data-field="note"] textarea').fill('Seller moved abroad')
+  await choose(page, 'category', 'Title Issues')
+  assert.equal(await fieldShown(page, 'reason'), 0)
+  assert.equal(await dialog(page).locator('[data-field="note"] textarea').inputValue(), '', 'the note was cleared with the category')
+  await choose(page, 'category', 'Seller Issues')
+  assert.equal(await dialog(page).locator('[data-field="reason"] select').inputValue(), '', 'the reason was cleared')
+
+  await choose(page, 'reason', 'Other')
+  await dialog(page).locator('[data-field="note"] textarea').fill('Seller moved abroad')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 1, 'sent')
+  assert.deepEqual(state.moveCalls[0].body.form, { gate: 'cancelled', category: SELLER.id, reason: R_OTHER.id, note: 'Seller moved abroad' })
+  await until(async () => (await dialog(page).count()) === 0, 'closed after success')
+  await context.close()
+})
+
+test('D2.2c a refused form keeps the dialog open with inline errors; a disabled option reloads the definitions; the next submit has a new request id', async () => {
+  let forms = formsWith()
+  const { context, page, state } = await cancApp(async (call, n) => (n === 1
+    ? { status: 400, body: { detail: 'The move form is not valid.', code: 'move_form_invalid', fields: { reason: [{ code: 'option_disabled' }] } } }
+    : CANCELLED), { onForms: async () => ({ status: 200, body: forms }) })
+  await pointerMove(page, 'C1', 'op-canc')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'loaded')
+  await choose(page, 'category', 'Seller Issues')
+  await choose(page, 'reason', 'Changed mind')
+  forms = formsWith([R_PRICE, R_OTHER]) // an admin disabled "Changed mind" meanwhile
+  await submitDialog(page)
+
+  await until(async () => (await dialog(page).locator('[data-field="reason"] [role="alert"]').count()) === 1, 'the inline field error')
+  assert.equal(await fieldError(page, 'reason'), 'That reason is no longer available. Choose another.')
+  assert.equal(await dialog(page).count(), 1, 'the dialog stays open')
+  assert.deepEqual(await colCards(page, 'op-rs'), ['C1', 'C2'], 'rolled back')
+  assert.deepEqual(await pending(page), [])
+  await until(async () => state.formCalls === 2, 'the definitions were read again')
+  await until(async () => !(await optionLabels(page, 'reason')).includes('Changed mind'), 'the disabled reason is gone')
+  assert.equal(await dialog(page).locator('[data-field="reason"] select').inputValue(), '', 'the refused choice was cleared')
+  assert.equal(await page.locator('div.fixed[aria-live="polite"]').count() ? (await toastText(page)).includes('not valid') : false, false, 'no toast: the dialog explains it')
+
+  await choose(page, 'reason', 'Price too low')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 2, 'the corrected submit')
+  const [first, second] = state.moveCalls.map((c) => c.body)
+  assert.match(second.request_id, UUID4)
+  assert.notEqual(second.request_id, first.request_id, 'a fresh id after a definite refusal')
+  assert.equal(second.expected_version, 3, 'the version captured at the drop')
+  await until(async () => (await dialog(page).count()) === 0, 'closed after success')
+  await until(async () => (await colCards(page, 'op-canc')).join() === 'C1,C9', 'moved')
+  await context.close()
+})
+
+test('D2.2c 403, 404 and version conflict close the dialog, roll back, and report as for plain moves', async () => {
+  const cases = [
+    [{ status: 403, body: { detail: 'You do not have permission to perform this action.' } }, /You don't have permission to move leads\./, 1],
+    [{ status: 404, body: { detail: 'Gone.', code: 'lead_not_found' } }, /no longer available\. The board was refreshed\./, 2],
+    [{ status: 409, body: { detail: 'The lead was changed by someone else. Reload it and try again.', code: 'version_conflict', current_version: 5 } }, /Someone else changed this lead\. The board was refreshed — try the move again\./, 2],
+  ]
+  for (const [answer, message, views] of cases) {
+    const { context, page, state } = await cancApp(async () => answer)
+    const label = String(answer.body.code ?? answer.status)
+    await pointerMove(page, 'C1', 'op-canc')
+    await until(async () => (await optionLabels(page, 'category')).length === 3, `${label}: loaded`)
+    await choose(page, 'category', 'Title Issues')
+    await submitDialog(page)
+    await until(async () => (await dialog(page).count()) === 0, `${label}: closed`)
+    await until(async () => message.test(await toastText(page)), `${label}: message`)
+    assert.deepEqual(await colCards(page, 'op-rs'), ['C1', 'C2'], `${label}: rolled back`)
+    await until(async () => state.viewCalls.length === views, `${label}: ${views} view read(s)`)
+    assert.equal(state.moveCalls.length, 1, `${label}: nothing resent`)
+    if (answer.status === 403) await until(async () => (await draggables(page)).length === 0, '403: dragging withdrawn')
+    await context.close()
+  }
+})
+
+test('D2.2c an ambiguous submit: no second POST; reads settle it; the attempt keeps its request id', async () => {
+  let lead = cancLead(3, RS)
+  const { context, page, state, errors } = await openApp({
+    permissions: EDITOR, boards: CANC_BOARDS, views: { ...VIEWS, [OPS_CANC]: cancView() }, moveForms: formsWith(),
+    onMove: async () => 'drop', onLead: async () => ({ status: 200, body: lead }),
+  })
+  await page.clock.install()
+  await signInTo(page, '/transactions')
+  await page.locator('[data-card-id="C1"]').waitFor()
+  await pointerMove(page, 'C1', 'op-canc')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'loaded')
+  await choose(page, 'category', 'Title Issues')
+  await submitDialog(page)
+  await page.clock.fastForward(2_500)
+  await until(async () => UNRESOLVED_RE.test((await toastText(page)).trim()), 'unresolved', 8000)
+  assert.equal(await dialog(page).count(), 0, 'the dialog closed: the board shows the unresolved move')
+  assert.deepEqual(await pending(page), ['C1'], 'locked')
+  assert.equal(state.moveCalls.length, 1)
+
+  lead = cancLead(4, CANC) // the POST had been applied
+  await page.clock.fastForward(31_000)
+  await until(async () => /Moved to Cancelled/.test(await toastText(page)), 'established by a read', 8000)
+  assert.equal(state.moveCalls.length, 1, 'never a second POST')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2c a replayed answer (200 with Idempotent-Replay) is a success like any other', async () => {
+  const { context, page, state } = await cancApp(async () => ({ ...CANCELLED, headers: { 'Idempotent-Replay': 'true' } }))
+  await pointerMove(page, 'C1', 'op-canc')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'loaded')
+  await choose(page, 'category', 'Title Issues')
+  await submitDialog(page)
+  await until(async () => (await dialog(page).count()) === 0, 'closed')
+  await until(async () => /Moved to Cancelled/.test(await toastText(page)), 'success')
+  await until(async () => (await colCards(page, 'op-canc')).join() === 'C1,C9', 'the server board')
+  assert.equal(state.moveCalls.length, 1)
+  await context.close()
+})
+
+test('D2.2c a plain drop the server answers with move_form_required for Cancelled opens the dialog instead of a message', async () => {
+  // An overview without the hint (an older snapshot): the drop is sent plain; the server asks for the form.
+  const noHint = cancView()
+  noHint.columns = noHint.columns.map((c) => ({ ...c, move_gate: null }))
+  const { context, page, state } = await cancApp(async (call, n) => (n === 1
+    ? { status: 409, body: { detail: 'This move needs its form.', code: 'move_form_required', gate: { key: 'cancelled', supported: true, requires: ['category'] } } }
+    : CANCELLED), { views: { ...VIEWS, [OPS_CANC]: noHint } })
+  await pointerMove(page, 'C1', 'op-canc')
+  await dialog(page).waitFor()
+  assert.deepEqual(state.moveCalls[0].body, { expected_version: 3, board: OPS_CANC, stage: 'op-canc' })
+  assert.deepEqual(await colCards(page, 'op-rs'), ['C1', 'C2'], 'rolled back while the form is asked for')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'loaded')
+  await choose(page, 'category', 'Title Issues')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 2, 'sent with the form')
+  assert.deepEqual(state.moveCalls[1].body.form, { gate: 'cancelled', category: TITLE.id, reason: null })
+  await until(async () => (await dialog(page).count()) === 0, 'closed')
+  await context.close()
+})
+
+test('D2.2c a column whose gate is unsupported or has no dialog here moves as before (the server decides)', async () => {
+  const unsupported = cancView()
+  unsupported.columns = unsupported.columns.map((c) => (c.id === 'op-canc' ? { ...c, move_gate: { key: 'cancelled', supported: false } } : c))
+  const { context, page, state } = await cancApp(async () => ({ status: 409, body: { detail: 'This move is not supported yet, so the lead was not moved.', code: 'move_gate_unsupported', gate: { key: 'cancelled', requires: [] } } }),
+    { views: { ...VIEWS, [OPS_CANC]: unsupported } })
+  await pointerMove(page, 'C1', 'op-canc')
+  await until(async () => state.moveCalls.length === 1, 'a plain POST')
+  assert.equal(await dialog(page).count(), 0, 'no dialog')
+  assert.equal(state.formCalls, 0, 'no form read')
+  await until(async () => /not supported yet/.test(await toastText(page)), 'the server message')
+  assert.deepEqual(await colCards(page, 'op-rs'), ['C1', 'C2'])
+  await context.close()
+})
+
+// --- D2.2c review hardening (L1, L2, L4) ----------------------------------------------------------
+
+const noCategories = () => {
+  const f = formsWith([])
+  f.gates[2].form.fields[0].options = []
+  return f
+}
+const blockedBox = (page) => dialog(page).getByTestId('gated-move-blocked')
+
+test('D2.2c L1 no categories available: a visible, accessible explanation; nothing is sent', async () => {
+  const { context, page, state, errors } = await cancApp(async () => CANCELLED, { moveForms: noCategories() })
+  await pointerMove(page, 'C1', 'op-canc')
+  await blockedBox(page).waitFor()
+  assert.equal(await blockedBox(page).getAttribute('role'), 'alert')
+  assert.equal(await blockedBox(page).innerText(), "No category choices are available right now, so this move can't be completed.")
+  assert.equal(await fieldShown(page, 'category'), 0, 'no empty choice is drawn')
+  const button = dialog(page).getByRole('button', { name: 'Move lead' })
+  assert.equal(await button.getAttribute('aria-describedby'), await blockedBox(page).getAttribute('id'), 'the button points at the explanation')
+  await submitDialog(page)
+  await page.waitForTimeout(200)
+  assert.equal(state.moveCalls.length, 0, 'nothing sent')
+  assert.equal(await blockedBox(page).isVisible(), true, 'still explained after pressing the button')
+  assert.deepEqual(await pending(page), [])
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click()
+  await until(async () => (await dialog(page).count()) === 0, 'closes cleanly')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2c L1 a category without reasons: fine when no reason is required; explained when the backend requires one', async () => {
+  // Seller Issues says requires_reason, but no reason is listed for it; Title Issues requires none.
+  const { context, page, state } = await cancApp(async () => CANCELLED, { moveForms: formsWith([]) })
+  await pointerMove(page, 'C1', 'op-canc')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'loaded')
+  await choose(page, 'category', 'Title Issues')
+  assert.equal(await blockedBox(page).count(), 0, 'Title Issues needs no reason: not blocked')
+  await choose(page, 'category', 'Seller Issues')
+  await blockedBox(page).waitFor()
+  assert.equal(await blockedBox(page).innerText(), "No reason choices are available right now, so this move can't be completed.")
+  await submitDialog(page)
+  await page.waitForTimeout(200)
+  assert.equal(state.moveCalls.length, 0, 'nothing sent while blocked')
+  await choose(page, 'category', 'Title Issues')
+  assert.equal(await blockedBox(page).count(), 0)
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 1, 'sent once unblocked')
+  assert.deepEqual(state.moveCalls[0].body.form, { gate: 'cancelled', category: TITLE.id, reason: null })
+  await until(async () => (await dialog(page).count()) === 0, 'closed')
+  await context.close()
+})
+
+test('D2.2c L4 unknown_field closes the dialog with a message and rolls back; reopening uses a fresh request id', async () => {
+  const { context, page, state } = await cancApp(async (call, n) => (n === 1
+    ? { status: 400, body: { detail: 'Unknown form field(s): extra.', code: 'unknown_field' } }
+    : CANCELLED))
+  await pointerMove(page, 'C1', 'op-canc')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'loaded')
+  await choose(page, 'category', 'Title Issues')
+  await submitDialog(page)
+  await until(async () => (await dialog(page).count()) === 0, 'the dialog closes: resubmitting would repeat the refusal')
+  await until(async () => /doesn't match what the server expects/.test(await toastText(page)), 'a neutral message')
+  assert.deepEqual(await colCards(page, 'op-rs'), ['C1', 'C2'], 'rolled back')
+  assert.deepEqual(await pending(page), [])
+  await page.waitForTimeout(300)
+  assert.equal(state.moveCalls.length, 1, 'no automatic retry')
+
+  await pointerMove(page, 'C1', 'op-canc')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'reopened')
+  await choose(page, 'category', 'Title Issues')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 2, 'sent from the new dialog')
+  assert.notEqual(state.moveCalls[1].body.request_id, state.moveCalls[0].body.request_id, 'a fresh request id')
+  await until(async () => (await dialog(page).count()) === 0, 'closed after success')
+  await context.close()
+})
+
+test('D2.2c L2 a fallback for another lead never replaces the open dialog; it is reported instead', async () => {
+  const g = gate()
+  const noStuckHint = cancView() // Stuck has no hint, Cancelled has one
+  const { context, page, state, errors } = await cancApp(async (call) => {
+    if (call.leadId === 'C2') {
+      await g.promise
+      return { status: 409, body: { detail: 'This move needs its form.', code: 'move_form_required', gate: { key: 'cancelled', supported: true, requires: ['category'] } } }
+    }
+    return CANCELLED
+  }, { views: { ...VIEWS, [OPS_CANC]: noStuckHint } })
+  await keyboardMove(page, 'C2', 1) // a plain move to Stuck, held
+  await until(async () => state.moveCalls.length === 1, 'C2 sent')
+  await pointerMove(page, 'C1', 'op-canc')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'C1 dialog open')
+  await choose(page, 'category', 'Title Issues')
+
+  g.open() // C2's answer asks for a form while C1's dialog is open
+  await until(async () => /Lead #802 needs a form to move to Stuck, so it was not moved\. Finish the open form, then move it again\./.test(await toastText(page)), 'the fallback is reported')
+  assert.match(await dialog(page).innerText(), /Lead #801 to Cancelled\./, 'still the dialog for C1')
+  assert.equal(await dialog(page).locator('[data-field="category"] select').inputValue(), TITLE.id, 'its values kept')
+  await until(async () => (await colCards(page, 'op-stuck')).length === 0, 'C2 rolled back')
+
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 2, 'C1 sent')
+  assert.equal(state.moveCalls[1].leadId, 'C1')
+  assert.deepEqual(state.moveCalls[1].body.form, { gate: 'cancelled', category: TITLE.id, reason: null })
+  await until(async () => (await dialog(page).count()) === 0, 'closed after success')
+  assert.equal(state.moveCalls.length, 2, 'C2 never resent')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+// --- D1a-1: API-backed Lead Detail ---------------------------------------------------------------
+
+/** A full lead detail exactly as LeadDetailSerializer shapes it (contacts, properties, money, seats, tags). */
+const richLead = (over = {}) => ({
+  ...leadDetail('L1', 1042, DISC, 4),
+  temperature: 'hot', channel: ref('ch', 'direct_mail', 'Direct Mail'), vendor: ref('v1', '', 'Acme Mailers'), source: ref('src', 'manual', 'Manual'),
+  asking_price: '185000.10', last_offer: null, arv: '250000.00', cash_mao: null, rehab_estimate: '30000.00', novation_mao: null, list_price: null,
+  contacts: [
+    { id: 'lc2', role: 'seller', side: '', label: 'Spouse', is_primary: false, position: 1,
+      contact: { id: 'p2', version: 1, kind: 'person', first_name: 'John', last_name: 'Doe', company_name: '', notes: '', points: [] } },
+    { id: 'lc1', role: 'seller', side: '', label: '', is_primary: true, position: 0,
+      contact: { id: 'p1', version: 2, kind: 'person', first_name: 'Jane', last_name: 'Doe', company_name: '', notes: 'Prefers texts.', points: [
+        { id: 'e1', kind: 'email', value: 'jane@example.com', label: '', is_primary: true, do_not_disturb: false },
+        { id: 'ph1', kind: 'phone', value: '(555) 010-0000', label: 'Mobile', is_primary: true, do_not_disturb: true },
+      ] } },
+  ],
+  properties: [
+    { id: 'lp1', is_primary: true, property: { id: 'pr1', street_address: '1042 Oak St', city: 'Austin', state: 'TX', postal_code: '78701', bedrooms: 3 } },
+    { id: 'lp2', is_primary: false, property: { id: 'pr2', street_address: '', city: '', state: '', postal_code: '' } },
+  ],
+  seats: [{ role: 'sales_rep', membership_id: 'm-secret-1', assigned_at: '2026-12-20T10:00:00Z' }],
+  tags: [{ id: 't1', name: 'Motivated', color: '' }],
+  created_by_id: 'u-secret-2',
+  ...over,
+})
+const leadPage = (page) => page.getByTestId('lead-detail')
+
+test('D1a-1 a board card opens its lead from the server: only LeadDetail fields shown; Back returns to the same board', async () => {
+  const { context, page, state, errors } = await openApp({ onLead: async () => ({ status: 200, body: richLead() }) })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  const demoBefore = await crmStore(page)
+  await page.locator('[data-card-id="L1"]').click()
+  await page.waitForURL((u) => u.pathname === '/leads/L1')
+  await leadPage(page).waitFor()
+  assert.deepEqual(state.leadCalls, [{ leadId: 'L1' }])
+  assert.ok(state.calls.includes(`GET /api/v1/companies/${CID}/leads/L1/`), 'the signed-in company and the route id')
+
+  const text = await leadPage(page).innerText()
+  assert.equal(await page.getByRole('heading', { level: 1 }).innerText(), '1042 Oak St, Austin, TX 78701')
+  assert.match(text, /Lead #1042 · Active Leads · Discovery · in stage since Dec 30, 2026/)
+  assert.match(text, /Hot/)
+  assert.match(text, /Motivated/)
+  // Contacts: server position order; phone before email; flags.
+  const contacts = await page.locator('[data-contact-id]').evaluateAll((els) => els.map((e) => e.dataset.contactId))
+  assert.deepEqual(contacts, ['p1', 'p2'])
+  const jane = await page.locator('[data-contact-id="p1"]').innerText()
+  assert.match(jane, /Jane Doe[\s\S]*Seller · Primary[\s\S]*\(555\) 010-0000 · Mobile · Primary · Do not disturb[\s\S]*jane@example\.com · Primary[\s\S]*Prefers texts\./)
+  assert.match(await page.locator('[data-contact-id="p2"]').innerText(), /John Doe[\s\S]*Seller · Spouse/)
+  assert.equal(await page.locator('[data-contact-id="p1"] a[href="tel:(555) 010-0000"]').count(), 1)
+  // Properties: address fields only; one without an address says so.
+  assert.match(await page.locator('[data-property-id="pr1"]').innerText(), /1042 Oak St, Austin, TX 78701 · Primary/)
+  assert.match(await page.locator('[data-property-id="pr2"]').innerText(), /No address yet/)
+  assert.doesNotMatch(text, /bedrooms|\b3 bed/i, 'untyped property fields are not drawn')
+  // Money: decimal strings exactly, "—" for null.
+  const money = Object.fromEntries(await page.locator('[data-money]').evaluateAll((els) => els.map((e) => [e.dataset.money, e.textContent])))
+  assert.deepEqual(money, { asking_price: '$185,000.10', last_offer: '—', arv: '$250,000', cash_mao: '—', rehab_estimate: '$30,000', novation_mao: '—', list_price: '—' })
+  assert.match(text, /Source\s+Manual[\s\S]*Channel\s+Direct Mail[\s\S]*Vendor\s+Acme Mailers[\s\S]*Created\s+Dec 1, 2026[\s\S]*Updated\s+Dec 30, 2026/)
+  assert.match(await page.getByTestId('lead-seats').innerText(), /^Sales rep · assigned Dec 20, 2026$/)
+  assert.doesNotMatch(text, /m-secret-1|u-secret-2/, 'no raw membership or user ids')
+  for (const name of ['Deal', 'Conversation', 'Tools']) assert.equal(await page.getByRole('tab', { name, exact: true }).count(), 0, 'no demo tabs')
+  // D1a-2: the stage chip is the only stage control; without leads.edit it cannot open.
+  assert.equal(await page.getByRole('button', { name: /stage|move/i }).count(), 1, 'only the stage chip')
+  assert.equal(await page.getByTestId('stage-chip').isDisabled(), true, 'view-only: the chip does not open')
+
+  await page.getByRole('link', { name: 'Back to the board' }).click()
+  await page.waitForURL((u) => u.pathname === '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  assert.equal(await crmStore(page), demoBefore, 'API mode never writes the demo CRM store')
+  assert.deepEqual(state.unexpected, [])
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D1a-1 Back keeps the board the lead was opened from (board parameter); browser Back works too', async () => {
+  const { context, page } = await openApp({ onLead: async () => ({ status: 200, body: { ...richLead({ id: 'M1', number: 5 }), board: ref(MARKET, 'on_market', 'On Market') } }) })
+  await signInTo(page, `/pipeline?board=${MARKET}`)
+  await page.locator('[data-card-id="M1"]').click()
+  await leadPage(page).waitFor()
+  await page.getByRole('link', { name: 'Back to the board' }).click()
+  await page.waitForURL((u) => u.pathname === '/pipeline' && u.searchParams.get('board') === MARKET)
+  await page.locator('[data-card-id="M1"]').waitFor()
+  await page.locator('[data-card-id="M1"]').click()
+  await leadPage(page).waitFor()
+  await page.goBack()
+  await page.waitForURL((u) => u.pathname === '/pipeline' && u.searchParams.get('board') === MARKET)
+  await page.locator('[data-card-id="M1"]').waitFor()
+  await context.close()
+})
+
+test('D1a-1 403 says no access; a refusal is never retried', async () => {
+  const { context, page, state } = await openApp({ onLead: async () => ({ status: 403, body: { detail: 'You do not have permission to perform this action.' } }) })
+  await signInTo(page, '/pipeline')
+  await page.goto(`${BASE}/leads/L1`)
+  await page.getByRole('heading', { name: 'No access to leads' }).waitFor()
+  assert.equal(state.leadCalls.length, 1, 'a refusal is not retried')
+  assert.equal(await leadPage(page).count(), 0)
+  await context.close()
+})
+
+test('D1a-1 a server failure is retried once, then shown with Try again; Try again loads the lead', async () => {
+  let fail = true
+  const { context, page, state } = await openApp({ onLead: async () => (fail ? { status: 500, body: { detail: 'Traceback: secret internals' } } : { status: 200, body: richLead() }) })
+  await signInTo(page, '/pipeline')
+  await page.goto(`${BASE}/leads/L1`)
+  await page.getByRole('heading', { name: "The lead couldn't be loaded" }).waitFor()
+  assert.equal(state.leadCalls.length, 2, 'one automatic retry')
+  assert.doesNotMatch(await page.locator('#content').innerText(), /Traceback/, 'no server internals shown')
+  fail = false
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await leadPage(page).waitFor()
+  assert.equal(state.leadCalls.length, 3)
+  await context.close()
+})
+
+test('D1a-1 an expired access token is refreshed once by the session and the read resent', async () => {
+  const { context, page, state } = await openApp({
+    onLead: async (_call, n) => (n === 1 ? { status: 401, body: { detail: 'Token expired.', code: 'token_not_valid' } } : { status: 200, body: richLead() }),
+  })
+  await signInTo(page, '/pipeline')
+  const refreshes = state.refreshCalls
+  await page.goto(`${BASE}/leads/L1`)
+  await leadPage(page).waitFor()
+  assert.equal(state.leadCalls.length >= 2, true)
+  assert.ok(state.refreshCalls > refreshes, 'the shared refresh ran')
+  await context.close()
+})
+
+test('D1a-1 when the refresh is refused the session ends and the app returns to sign-in, showing no lead', async () => {
+  let expired = false
+  const { context, page, state } = await openApp({
+    onLead: async () => ({ status: 401, body: { detail: 'Token expired.', code: 'token_not_valid' } }),
+    onRefresh: async () => (expired ? { status: 401, body: { detail: 'Token is invalid or expired', code: 'token_not_valid' } } : null),
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-column-id="st-new"]').waitFor()
+  expired = true
+  await page.getByRole('link', { name: 'Sales', exact: true }).first().waitFor()
+  await page.evaluate(() => window.history.pushState({}, '', '/leads/L1'))
+  await page.evaluate(() => window.dispatchEvent(new PopStateEvent('popstate')))
+  await page.waitForURL((u) => u.pathname === '/login', { timeout: 8000 })
+  assert.equal(await leadPage(page).count(), 0)
+  assert.ok(state.leadCalls.length >= 1)
+  await context.close()
+})
+
+// --- D1a-1 M1: Lead Detail is never stale after a board move ------------------------------------
+
+const leadPosition = (page) => page.getByTestId('lead-position').innerText()
+const leadVersion = (page) => leadPage(page).getAttribute('data-lead-version')
+
+test('D1a-1 M1 reopening a lead after a board move reads it again and never shows the old stage', async () => {
+  let server = richLead({ stage: NEW, version: 1 })
+  const hold = { gate: null }
+  const { context, page, state, errors } = await openApp({
+    permissions: EDITOR,
+    onMove: async () => { server = richLead({ stage: DISC, version: 2 }); return { status: 200, body: server } },
+    onView: async (boardId) => (boardId === ACTIVE && server.version === 2 ? { status: 200, body: AFTER } : null),
+    onLead: async () => { const answer = { status: 200, body: server }; if (hold.gate) await hold.gate.promise; return answer },
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').click()
+  await leadPage(page).waitFor()
+  assert.match(await leadPosition(page), /Active Leads · New Leads/)
+  assert.equal(await leadVersion(page), '1')
+  await page.getByRole('link', { name: 'Back to the board' }).click()
+  await page.locator('[data-card-id="L1"]').waitFor()
+
+  await keyboardMove(page, 'L1', 1)
+  await until(async () => /Moved to Discovery/.test(await toastText(page)), 'the move confirmed')
+  await page.locator('[data-column-id="st-disc"] [data-card-id="L1"]').waitFor()
+
+  // Reopen well inside the app's 60 s cache window; hold the read to see what is shown meanwhile.
+  hold.gate = gate()
+  const reads = state.leadCalls.length
+  await page.locator('[data-column-id="st-disc"] [data-card-id="L1"]').click()
+  await page.waitForURL((u) => u.pathname === '/leads/L1')
+  await page.getByTestId('lead-loading').waitFor()
+  assert.equal(await leadPage(page).count(), 0, 'the cached New Leads copy is not shown as current')
+  assert.doesNotMatch(await page.locator('#content').innerText(), /New Leads/)
+  assert.equal(state.leadCalls.length, reads + 1, 'a fresh GET')
+  hold.gate.open()
+  await leadPage(page).waitFor()
+  assert.match(await leadPosition(page), /Active Leads · Discovery/)
+  assert.equal(await leadVersion(page), '2')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D1a-1 M1 an ambiguous move later confirmed by reconciliation refreshes the open Lead Detail page', async () => {
+  let server = leadDetail('L1', 1042, NEW, 3)
+  const { context, page, state, errors } = await openApp({ permissions: EDITOR, onMove: async () => 'drop', onLead: async () => ({ status: 200, body: server }) })
+  await page.clock.install()
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await keyboardMove(page, 'L1', 1)
+  await page.clock.fastForward(2_500)
+  await until(async () => UNRESOLVED_RE.test((await toastText(page)).trim()), 'unresolved', 8000)
+
+  // While the outcome is unknown, open the lead (an unresolved move shows the server's data as is):
+  // the server still has it in New Leads.
+  await page.locator('[data-card-id="L1"]').click()
+  await page.waitForURL((u) => u.pathname === '/leads/L1')
+  await leadPage(page).waitFor()
+  assert.match(await leadPosition(page), /New Leads/)
+  assert.equal(await leadVersion(page), '3')
+  const reads = state.leadCalls.length
+
+  server = leadDetail('L1', 1042, DISC, 4) // the POST had been applied
+  await page.clock.fastForward(31_000) // the reconciler's first follow-up read confirms the move
+  await until(async () => (await leadVersion(page)) === '4', 'the open page was read again', 8000)
+  assert.match(await leadPosition(page), /Discovery/)
+  assert.equal(state.leadCalls.length, reads + 2, 'the reconciler read, then the page re-read its lead')
+  assert.equal(state.moveCalls.length, 1, 'never a second POST')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+// --- D1a-2: the Lead Detail stage picker (cross-board moves) ------------------------------------
+
+const COLD = '0b000000-0000-4000-8000-000000000003'
+const DEAD = '0b000000-0000-4000-8000-000000000004'
+const RETIRED = '0b000000-0000-4000-8000-00000000000a'
+// All seven LEO boards in the backend's order (operations first), with an inactive stage and an
+// inactive board; Responding and Resurfaced carry manual_move: false exactly as the backend sends them.
+const PICKER_BOARDS = [
+  boardItem(OPS_UC, 'under_contract', 'Under Contract', 'operations', 4, [stageItem('op-uc', 'under_contract', 'Under Contract', 0), stageItem('op-esc', 'in_escrow', 'In Escrow', 7)]),
+  boardItem(OPS_CANC, 'canceled_and_stuck', 'Canceled & Stuck', 'operations', 5, [stageItem('op-rs', 'resolved_soon', 'Resolved Soon', 0), stageItem('op-canc', 'cancelled', 'Cancelled', 2)]),
+  boardItem(OPS_CLOSED, 'closed', 'Closed', 'operations', 6, [stageItem('op-closed', 'closed', 'Closed', 0)]),
+  boardItem(ACTIVE, 'active_leads', 'Active Leads', 'sales', 0, [
+    stageItem('st-new', 'new_leads', 'New Leads', 0), stageItem('st-disc', 'discovery', 'Discovery', 1), stageItem('st-cm', 'contact_made', 'Contact Made', 2),
+    stageItem('st-pre', 'under_contract_pre_operation', 'Under Contract, Pre Operation', 6, HELD),
+  ]),
+  boardItem(MARKET, 'on_market', 'On Market', 'sales', 1, [stageItem('st-m-new', 'new_leads', 'Market New Leads', 0), stageItem('st-m-old', 'stale', 'Stale Contact', 1, { is_active: false })]),
+  boardItem(COLD, 'cold_leads', 'Cold Leads', 'sales', 2, [
+    stageItem('cl-unr', 'unresponsive', 'Unresponsive', 0), stageItem('cl-nur', 'nurture', 'Nurture', 1),
+    stageItem('cl-resp', 'responding', 'Responding', 2, AI_ONLY('Responding')), stageItem('cl-resf', 'resurfaced', 'Resurfaced', 3, AI_ONLY('Resurfaced')),
+  ]),
+  boardItem(DEAD, 'dead_leads', 'Dead Leads', 'sales', 3, [stageItem('dl-sold', 'sold', 'Sold', 0), stageItem('dl-ns', 'not_selling', 'Not Selling', 1), stageItem('dl-dead', 'dead', 'Dead', 2)]),
+  { ...boardItem(RETIRED, 'retired', 'Retired Board', 'sales', 9, [stageItem('rt-x', 'x', 'Retired Contact', 0)]), is_active: false },
+]
+const C_LOW = fopt(21, 'low_equity', 'Low equity')
+const C_PRICE = fopt(22, 'price_too_high', 'Price too high')
+const D_SOLD = fopt(31, 'sold', 'Sold')
+const D_NS = fopt(32, 'not_selling', 'Not Selling')
+const D_OTHER = fopt(33, 'other', 'Other reason')
+const choiceField = (name, options) => ({ name, type: 'choice', required: 'yes', required_when: null, otherwise_required: null, depends_on: null, options })
+const PICKER_FORMS = {
+  gates: [
+    { key: 'cold', supported: true, refusal_code: null, form: { fields: [choiceField('reason', [C_LOW, C_PRICE])] } },
+    { key: 'dead', supported: true, refusal_code: null, form: { fields: [choiceField('reason', [D_SOLD, D_NS, D_OTHER]),
+      { name: 'note', type: 'text', required: 'no', required_when: null, otherwise_required: null, depends_on: null, options: null }] } },
+    formsWith().gates[2],
+  ],
+}
+function MARKET_REF() { return ref(MARKET, 'on_market', 'On Market') }
+const COLD_REF = ref(COLD, 'cold_leads', 'Cold Leads')
+const DEAD_REF = ref(DEAD, 'dead_leads', 'Dead Leads')
+/** L1 as the server would answer after a move to `stage` on `board`. */
+const leadAt = (board, stage, version) => ({ ...leadDetail('L1', 1042, stage, version), board })
+const formRequired = (key, requires = ['reason']) => ({ status: 409, body: { detail: 'This move needs its form.', code: 'move_form_required', gate: { key, supported: true, requires } } })
+
+const chip = (page) => page.getByTestId('stage-chip')
+const picker = (page) => page.getByTestId('stage-picker')
+const pickerInput = (page) => picker(page).getByRole('combobox', { name: 'Search every column' })
+const pickerBoards = (page) => picker(page).getByTestId('picker-board').evaluateAll((els) => els.map((e) => [e.dataset.boardId, e.getAttribute('aria-pressed'), [...e.querySelectorAll('span')].map((x) => x.textContent).join(' ')]))
+/** The listed columns: [stage id, block ('' when selectable), NEXT, highlighted]. */
+const pickerOptions = (page) => picker(page).locator('[role=option]').evaluateAll((els) => els.map((e) => [e.dataset.stageId, e.dataset.block ?? '', e.dataset.next === 'true', e.getAttribute('aria-selected') === 'true']))
+const highlightedId = async (page) => (await pickerOptions(page)).find((o) => o[3])?.[0] ?? null
+const enterHint = (page) => picker(page).getByTestId('picker-enter-hint').innerText()
+const openPicker = async (page) => { await chip(page).click(); await picker(page).waitFor() }
+const pickerClosed = async (page) => (await picker(page).count()) === 0 || !(await picker(page).isVisible())
+
+/** The API Lead Detail of L1 (Active Leads / Discovery, version 4); the server's lead follows 200 answers. */
+async function pickerApp(onMove = async () => null, extra = {}) {
+  const box = { lead: leadDetail('L1', 1042, DISC, 4) }
+  const app = await openApp({
+    permissions: EDITOR, boards: PICKER_BOARDS, moveForms: PICKER_FORMS,
+    onLead: async () => ({ status: 200, body: box.lead }),
+    onMove: async (call, n) => {
+      const answer = await onMove(call, n)
+      if (answer && answer !== 'drop' && answer.status === 200) box.lead = answer.body
+      return answer
+    },
+    ...extra,
+  })
+  if (extra.clock) await app.page.clock.install()
+  await signInTo(app.page, '/leads/L1')
+  await leadPage(app.page).waitFor()
+  return { ...app, box }
+}
+
+test('D1a-2 the stage chip opens the picker beneath it: focused, empty search; Escape and an outside click close it with nothing sent', async () => {
+  const { context, page, state, errors } = await pickerApp()
+  assert.equal(await chip(page).getAttribute('aria-label'), 'Stage: Active Leads, Discovery. Change stage')
+  const before = await crmStore(page)
+  await openPicker(page)
+  const chipBox = await chip(page).boundingBox()
+  const popBox = await picker(page).boundingBox()
+  assert.ok(popBox.y >= chipBox.y + chipBox.height - 1, 'opens beneath the chip')
+  assert.equal(await pickerInput(page).getAttribute('placeholder'), 'Search every column…')
+  assert.equal(await pickerInput(page).evaluate((el) => el === document.activeElement), true, 'the search is focused')
+  assert.equal(await picker(page).getByTestId('picker-hints').innerText().then((t) => t.replace(/\s+/g, ' ')), '↑↓ column ←→ board ⏎ Move to Contact Made')
+  assert.equal(state.boardListCalls, 1, 'destinations come from GET boards/')
+  assert.equal(await picker(page).getByRole('button', { name: /archive|delete/i }).count(), 0, 'no Archive or Delete here')
+
+  await pickerInput(page).fill('nur')
+  await page.keyboard.press('Escape')
+  await until(() => pickerClosed(page), 'closed by Escape')
+  await openPicker(page)
+  assert.equal(await pickerInput(page).inputValue(), '', 'the search starts empty again')
+  assert.equal(await highlightedId(page), 'st-cm')
+
+  await page.mouse.click(1500, 850) // outside
+  await until(() => pickerClosed(page), 'closed by an outside click')
+  assert.equal(state.moveCalls.length, 0)
+  assert.equal(await crmStore(page), before, 'demo data untouched')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D1a-2 boards in LEO order with HERE; NOW, NEXT, AI ONLY and the Pre-dispo hold come from the server\'s stages; inactive ones are not offered', async () => {
+  const { context, page, state } = await pickerApp()
+  await openPicker(page)
+  const boards = await pickerBoards(page)
+  assert.deepEqual(boards.map((b) => b[2]), ['Active Leads Here', 'On Market', 'Cold Leads', 'Dead Leads', 'Under Contract', 'Canceled & Stuck', 'Closed'], 'inactive Retired Board hidden')
+  assert.deepEqual(boards.map((b) => b[1]), ['true', 'false', 'false', 'false', 'false', 'false', 'false'])
+  assert.equal(await picker(page).getByTestId('picker-board-heading').textContent(), 'Active Leads')
+  assert.deepEqual(await pickerOptions(page), [
+    ['st-new', '', false, false], ['st-disc', 'current', false, false], ['st-cm', '', true, true], ['st-pre', 'hold', false, false],
+  ])
+  assert.match(await picker(page).locator('[data-stage-id="st-disc"]').textContent(), /^DiscoveryNow /)
+  assert.match(await picker(page).locator('[data-stage-id="st-cm"]').textContent(), /^Contact MadeNext$/)
+
+  await picker(page).locator('[data-board-id="' + MARKET + '"]').click()
+  assert.deepEqual((await pickerOptions(page)).map((o) => o[0]), ['st-m-new'], 'the inactive Stale Contact is not offered')
+  await picker(page).locator('[data-board-id="' + COLD + '"]').click()
+  assert.deepEqual(await pickerOptions(page), [
+    ['cl-unr', '', false, true], ['cl-nur', '', false, false], ['cl-resp', 'automation', false, false], ['cl-resf', 'automation', false, false],
+  ])
+  assert.match(await picker(page).locator('[data-stage-id="cl-resp"]').textContent(), /^RespondingAI only \(Leads enter Responding through automation only\.\)$/, 'the server\'s sentence')
+  assert.equal(await picker(page).locator('[data-stage-id="cl-resp"]').getAttribute('aria-disabled'), 'true')
+
+  // Greyed columns do nothing when clicked: NOW, AI ONLY, the hold.
+  await picker(page).locator('[data-stage-id="cl-resp"]').click({ force: true }) // greyed: a click still reaches it
+  await picker(page).locator('[data-board-id="' + ACTIVE + '"]').click()
+  await picker(page).locator('[data-stage-id="st-disc"]').click({ force: true }) // greyed: a click still reaches it
+  await picker(page).locator('[data-stage-id="st-pre"]').click({ force: true }) // greyed: a click still reaches it
+  assert.equal(await picker(page).isVisible(), true, 'still open')
+  assert.equal(state.moveCalls.length, 0, 'nothing sent')
+  await context.close()
+})
+
+test('D1a-2 keyboard: ↑↓ walk the selectable columns, ←→ the boards; Enter moves to the highlighted column once', async () => {
+  const { context, page, state } = await pickerApp(async () => ({ status: 200, body: leadAt(COLD_REF, ref('cl-nur', 'nurture', 'Nurture'), 5) }))
+  await openPicker(page)
+  await page.keyboard.press('ArrowUp')
+  assert.equal(await highlightedId(page), 'st-new', 'NOW is skipped')
+  await page.keyboard.press('ArrowUp')
+  assert.equal(await highlightedId(page), 'st-new', 'stops at the top')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  assert.equal(await highlightedId(page), 'st-cm', 'stops before the greyed hold')
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await picker(page).getByTestId('picker-board-heading').textContent(), 'On Market')
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await highlightedId(page), 'cl-unr')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  assert.equal(await highlightedId(page), 'cl-nur', 'AI ONLY columns are never highlighted')
+  assert.equal(await enterHint(page), '⏎ Move to Nurture')
+  await page.keyboard.press('Enter')
+  await until(async () => state.moveCalls.length === 1, 'sent')
+  assert.deepEqual(state.moveCalls[0].body, { expected_version: 4, board: COLD, stage: 'cl-nur' }, 'the destination board and stage, the current version, no form')
+  await until(async () => (await leadVersion(page)) === '5', 'the page shows the server\'s lead')
+  assert.equal(await chip(page).getAttribute('aria-label'), 'Stage: Cold Leads, Nurture. Change stage')
+  await until(async () => /Moved to Nurture/.test(await toastText(page)), 'reported')
+  assert.equal(state.moveCalls.length, 1, 'one POST')
+  await context.close()
+})
+
+test('D1a-2 search covers every board: groups in board order, a count per board, the first selectable match highlighted', async () => {
+  const { context, page, state } = await pickerApp(async () => ({ status: 200, body: leadAt(MARKET_REF(), ref('st-m-new', 'new_leads', 'Market New Leads'), 5) }))
+  await openPicker(page)
+  await pickerInput(page).fill('new')
+  const groups = await picker(page).getByTestId('picker-group').evaluateAll((els) => els.map((e) => [e.dataset.boardId, [...e.querySelectorAll('[role=option]')].map((o) => o.dataset.stageId)]))
+  assert.deepEqual(groups, [[ACTIVE, ['st-new']], [MARKET, ['st-m-new']]])
+  assert.deepEqual(await picker(page).getByTestId('picker-board-count').allInnerTexts(), ['1', '1', '0', '0', '0', '0', '0'])
+  assert.equal(await highlightedId(page), 'st-new')
+  await page.keyboard.press('ArrowDown')
+  assert.equal(await highlightedId(page), 'st-m-new', '↓ crosses into the next group')
+
+  await pickerInput(page).fill('RESP')
+  assert.deepEqual((await pickerOptions(page)).map((o) => [o[0], o[1]]), [['cl-unr', ''], ['cl-resp', 'automation']], 'case-insensitive; greyed matches listed')
+  await pickerInput(page).fill('resurf')
+  assert.equal(await highlightedId(page), null)
+  assert.equal(await enterHint(page), '⏎ Move to …')
+  await page.keyboard.press('Enter')
+  await pickerInput(page).fill('zzz')
+  assert.match(await picker(page).getByTestId('picker-no-match').innerText(), /No column matches “zzz”/)
+  await page.keyboard.press('Enter')
+  assert.equal(state.moveCalls.length, 0, 'Enter with nothing selectable sends nothing')
+
+  await pickerInput(page).fill('market')
+  await picker(page).locator('[data-stage-id="st-m-new"]').click()
+  await until(async () => state.moveCalls.length === 1, 'a click moves too')
+  assert.deepEqual(state.moveCalls[0].body, { expected_version: 4, board: MARKET, stage: 'st-m-new' })
+  await until(() => pickerClosed(page), 'closed')
+  await context.close()
+})
+
+test('D1a-2 Cold: the plain move asks for the form; the dialog opens with nothing chosen; ONE new POST with the form and a request id', async () => {
+  const { context, page, state } = await pickerApp(async (call, n) => (n === 1 ? formRequired('cold') : { status: 200, body: leadAt(COLD_REF, ref('cl-unr', 'unresponsive', 'Unresponsive'), 5) }))
+  await openPicker(page)
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await dialog(page).waitFor()
+  assert.deepEqual(state.moveCalls[0].body, { expected_version: 4, board: COLD, stage: 'cl-unr' })
+  assert.equal(await dialog(page).getByRole('heading').first().innerText(), 'Move to Unresponsive')
+  await until(async () => (await optionLabels(page, 'reason')).length === 3, 'loaded')
+  assert.equal(await dialog(page).locator('[data-field="reason"] select').inputValue(), '', 'Cold opens with nothing chosen')
+  assert.equal(await fieldShown(page, 'note'), 0, 'Cold has no note')
+  await page.waitForTimeout(300)
+  assert.equal(state.moveCalls.length, 1, 'no automatic retry')
+  await submitDialog(page)
+  assert.equal(await fieldError(page, 'reason'), 'Choose a reason.')
+  assert.equal(state.moveCalls.length, 1)
+  await choose(page, 'reason', 'Price too high')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 2, 'sent with the form')
+  const body = state.moveCalls[1].body
+  assert.deepEqual({ ...body, request_id: 'x' }, { expected_version: 4, board: COLD, stage: 'cl-unr', form: { gate: 'cold', reason: C_PRICE.id }, request_id: 'x' })
+  assert.match(body.request_id, UUID4)
+  await until(async () => (await dialog(page).count()) === 0, 'closed')
+  await until(async () => (await leadVersion(page)) === '5', 'refetched')
+  assert.equal(state.moveCalls.length, 2)
+  await context.close()
+})
+
+test('D1a-2 Dead: Sold opens with Sold chosen, Dead with nothing; Cancel sends nothing; a note is trimmed', async () => {
+  const { context, page, state } = await pickerApp(async (call) => (call.body.form ? { status: 200, body: leadAt(DEAD_REF, ref('dl-dead', 'dead', 'Dead'), 5) } : formRequired('dead')))
+  await openPicker(page)
+  await picker(page).locator(`[data-board-id="${DEAD}"]`).click()
+  await picker(page).locator('[data-stage-id="dl-sold"]').click()
+  await dialog(page).waitFor()
+  await until(async () => (await optionLabels(page, 'reason')).length === 4, 'loaded')
+  assert.equal(await dialog(page).locator('[data-field="reason"] select').inputValue(), D_SOLD.id, 'Sold preselected')
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click()
+  await until(async () => (await dialog(page).count()) === 0, 'cancelled')
+  assert.equal(state.moveCalls.length, 1, 'Cancel sends nothing')
+  assert.equal(await chip(page).isEnabled(), true, 'the lead is not locked after a refusal')
+
+  await openPicker(page)
+  await picker(page).locator(`[data-board-id="${DEAD}"]`).click()
+  await picker(page).locator('[data-stage-id="dl-ns"]').click()
+  await until(async () => (await optionLabels(page, 'reason')).length === 4, 'loaded')
+  assert.equal(await dialog(page).locator('[data-field="reason"] select').inputValue(), D_NS.id, 'Not Selling preselected')
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click()
+  await until(async () => (await dialog(page).count()) === 0, 'cancelled')
+
+  await openPicker(page)
+  await picker(page).locator(`[data-board-id="${DEAD}"]`).click()
+  await picker(page).locator('[data-stage-id="dl-dead"]').click()
+  await until(async () => (await optionLabels(page, 'reason')).length === 4, 'loaded')
+  assert.equal(await dialog(page).locator('[data-field="reason"] select').inputValue(), '', 'Dead: nothing chosen')
+  await choose(page, 'reason', 'Other reason')
+  await dialog(page).locator('[data-field="note"] textarea').fill('  Passed away  ')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 4, 'sent')
+  assert.deepEqual(state.moveCalls[3].body.form, { gate: 'dead', reason: D_OTHER.id, note: 'Passed away' })
+  assert.match(state.moveCalls[3].body.request_id, UUID4)
+  await until(async () => (await leadVersion(page)) === '5', 'refetched')
+  await context.close()
+})
+
+test('D1a-2 Cancelled from the Lead Detail: "Move to Cancelled"; Title Issues sends reason null', async () => {
+  const { context, page, state } = await pickerApp(async (call) => (call.body.form ? { status: 200, body: leadAt(CANC_BOARD, CANC, 5) } : formRequired('cancelled', ['category'])))
+  await openPicker(page)
+  await pickerInput(page).fill('cancel')
+  await page.keyboard.press('Enter')
+  await dialog(page).waitFor()
+  assert.equal(await dialog(page).getByRole('heading').first().innerText(), 'Move to Cancelled')
+  await until(async () => (await optionLabels(page, 'category')).length === 3, 'loaded')
+  await choose(page, 'category', 'Title Issues')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 2, 'sent')
+  assert.deepEqual(state.moveCalls[1].body.form, { gate: 'cancelled', category: TITLE.id, reason: null })
+  assert.equal(state.moveCalls[1].body.board, OPS_CANC)
+  await until(async () => (await leadVersion(page)) === '5', 'refetched')
+  await context.close()
+})
+
+test('D1a-2 an unanswered POST is settled by reading the lead at the destination, never resent', async () => {
+  // Confirmed: the read finds L1 on Cold Leads / Nurture at version 5.
+  {
+    const { context, page, state, box } = await pickerApp(async () => { box.lead = leadAt(COLD_REF, ref('cl-nur', 'nurture', 'Nurture'), 5); return 'drop' })
+    await openPicker(page)
+    await picker(page).locator(`[data-board-id="${COLD}"]`).click()
+    await picker(page).locator('[data-stage-id="cl-nur"]').click()
+    await until(async () => /Moved to Nurture \(confirmed after a connection problem\)/.test(await toastText(page)), 'confirmed by a read', 8000)
+    await until(async () => (await leadVersion(page)) === '5', 'shown')
+    assert.equal(state.moveCalls.length, 1, 'never resent')
+    await context.close()
+  }
+  // Unresolved: the read still shows the old state; the lead stays locked; Check again confirms.
+  {
+    const { context, page, state, box } = await pickerApp(async () => 'drop', { clock: true })
+    await openPicker(page)
+    await picker(page).locator(`[data-board-id="${COLD}"]`).click()
+    await picker(page).locator('[data-stage-id="cl-nur"]').click()
+    await page.clock.fastForward(2_500)
+    await page.getByTestId('lead-move-unresolved').waitFor({ timeout: 8000 })
+    assert.equal(await chip(page).isDisabled(), true, 'locked while the outcome is unknown')
+    const reads = state.leadCalls.length
+    box.lead = leadAt(COLD_REF, ref('cl-nur', 'nurture', 'Nurture'), 5)
+    await page.getByTestId('lead-move-unresolved').getByRole('button', { name: 'Check again' }).click()
+    await until(async () => (await page.getByTestId('lead-move-unresolved').count()) === 0, 'released', 8000)
+    await until(async () => (await leadVersion(page)) === '5', 'shown')
+    assert.ok(state.leadCalls.length > reads, 'settled by reading')
+    assert.equal(state.moveCalls.length, 1, 'never a second POST')
+    assert.equal(await chip(page).isEnabled(), true)
+    await context.close()
+  }
+})
+
+test('D1a-2 refusals are never moves: version conflict re-reads the lead; automation-only and the hold explain; 403 stops moving', async () => {
+  const answers = [
+    { status: 409, body: { detail: 'Someone else changed it.', code: 'version_conflict' } },
+    { status: 409, body: { detail: 'Leads enter Responding through automation only, so the lead was not moved.', code: 'stage_automation_only', gate: null,
+      stage: { id: 'cl-nur', board: COLD, key: 'nurture', name: 'Nurture', manual_move: false } } },
+    { status: 409, body: { detail: 'Moves into Under Contract, Pre Operation are refused while Pre-Operation hold is off.', code: 'pre_operation_hold_off', gate: { key: 'pre_operation_hold', requires: [] } } },
+    { status: 403, body: { detail: 'You do not have permission to perform this action.', code: 'not_authorized' } },
+  ]
+  const { context, page, state, box } = await pickerApp(async (_call, n) => answers[n - 1])
+  const moveTo = async (stageId, boardId = ACTIVE) => {
+    await openPicker(page)
+    await picker(page).locator(`[data-board-id="${boardId}"]`).click()
+    await picker(page).locator(`[data-stage-id="${stageId}"]`).click()
+  }
+  const reads = state.leadCalls.length
+  box.lead = leadDetail('L1', 1042, DISC, 6) // changed by someone else
+  await moveTo('st-cm')
+  await until(async () => /^Someone else changed this lead, so it was not moved\./.test(await toastText(page)), 'conflict')
+  await until(async () => (await leadVersion(page)) === '6', 'the lead was read again')
+  assert.ok(state.leadCalls.length > reads)
+
+  await moveTo('cl-nur', COLD) // a server whose rule the board list does not show yet
+  await until(async () => /^Leads enter Responding through automation only, so the lead was not moved\.$/.test((await toastText(page)).trim()), 'automation only')
+  assert.equal(await chip(page).getAttribute('aria-label'), 'Stage: Active Leads, Discovery. Change stage', 'not moved')
+
+  // The hold column is greyed out here; the server's refusal is still reported if a move reaches it
+  // (an old snapshot): simulated by a plain stage whose answer is the hold refusal.
+  await moveTo('st-new')
+  await until(async () => /^Moves into Under Contract, Pre Operation are refused while Pre-Operation hold is off\.$/.test((await toastText(page)).trim()), 'hold')
+
+  await moveTo('st-new')
+  await until(async () => /permission/i.test(await toastText(page)), 'permission')
+  await until(async () => chip(page).isDisabled(), 'no more moves for the session')
+  assert.equal(state.moveCalls.length, 4, 'each refusal was one POST, none resent')
+  assert.deepEqual(state.moveCalls.map((c) => c.body.expected_version), [4, 6, 6, 6], 'the version shown, then the re-read one')
+  await context.close()
+})
+
+test('D1a-2 without leads.edit the chip shows the stage but cannot open the picker; no board list is read for it', async () => {
+  const { context, page, state } = await pickerApp(async () => null, { permissions: VIEW_ONLY })
+  assert.equal(await chip(page).isDisabled(), true)
+  assert.equal(await chip(page).getAttribute('title'), "You don't have permission to move leads.")
+  assert.equal(state.boardListCalls, 0)
+  await context.close()
+})
+
+test('D1a-2 a Lead Detail move locks the lead everywhere without a ghost card; the board then shows the server\'s board', async () => {
+  const g = gate()
+  const box = { lead: leadDetail('L1', 1042, DISC, 4), moved: false }
+  const atDisc = { ...VIEWS[ACTIVE], columns: VIEWS[ACTIVE].columns.map((c) => (c.id === 'st-disc' ? { ...c, count: 1, cards: [card('L1', 1042, { name: 'Jane Doe', stage: DISC, version: 4 })] }
+    : c.id === 'st-new' ? { ...c, count: 119, cards: [c.cards[1]] } : c)) }
+  const afterMove = { ...atDisc, columns: atDisc.columns.map((c) => (c.id === 'st-disc' ? { ...c, count: 0, cards: [] } : c)) }
+  const { context, page, state, errors } = await openApp({
+    permissions: EDITOR, boards: PICKER_BOARDS, moveForms: PICKER_FORMS,
+    onView: async (boardId) => (boardId === ACTIVE ? { status: 200, body: box.moved ? afterMove : atDisc } : null),
+    onLead: async () => ({ status: 200, body: box.lead }),
+    onMove: async () => {
+      await g.promise
+      box.lead = leadAt(MARKET_REF(), ref('st-m-new', 'new_leads', 'Market New Leads'), 5)
+      box.moved = true
+      return { status: 200, body: box.lead }
+    },
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L1"]').click()
+  await page.waitForURL((u) => u.pathname === '/leads/L1')
+  await leadPage(page).waitFor()
+  await openPicker(page)
+  await picker(page).locator(`[data-board-id="${MARKET}"]`).click()
+  await picker(page).locator('[data-stage-id="st-m-new"]').click()
+  await until(async () => state.moveCalls.length === 1, 'sent')
+  assert.match(await chip(page).innerText(), /Moving…/)
+  assert.equal(await chip(page).isDisabled(), true, 'no second move from this page')
+
+  await page.goBack()
+  await page.waitForURL((u) => u.pathname === '/pipeline')
+  await page.locator('[data-card-id="L1"]').waitFor()
+  assert.deepEqual(await colCards(page, 'st-disc'), ['L1'], 'still where the server has it: no ghost card anywhere')
+  assert.deepEqual(await pending(page), ['L1'], 'shown as moving')
+  assert.equal((await draggables(page)).includes('L1'), false, 'cannot be dragged meanwhile')
+  const views = state.viewCalls.length
+
+  g.open()
+  await until(async () => (await colCards(page, 'st-disc')).length === 0, 'the server\'s board after the move')
+  assert.ok(state.viewCalls.length > views, 'the board views were invalidated and read again')
+  assert.deepEqual(await pending(page), [])
+  assert.equal(state.moveCalls.length, 1)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D1a-2b restrictions follow move_restriction: Pre Dispo greyed with the server\'s sentence; without metadata the same keys are offered', async () => {
+  {
+    const { context, page, state } = await pickerApp()
+    await openPicker(page)
+    const pre = picker(page).locator('[data-stage-id="st-pre"]')
+    assert.equal(await pre.getAttribute('data-block'), 'hold')
+    assert.equal(await pre.getAttribute('aria-disabled'), 'true')
+    assert.equal(await pre.getAttribute('title'), HOLD_DETAIL)
+    await pre.click({ force: true }) // greyed: a click still reaches it
+    await pickerInput(page).fill('pre operation')
+    assert.deepEqual(await pickerOptions(page), [['st-pre', 'hold', false, false]], 'found by search, still greyed, never highlighted')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    assert.equal(await enterHint(page), '⏎ Move to …')
+    assert.equal(state.moveCalls.length, 0, 'no POST for a restricted column')
+    await context.close()
+  }
+  {
+    // A server that restricts nothing on these keys (and an AI-only column turned ordinary): offered;
+    // whatever the server then answers is shown. No stage key or name is special in the client.
+    const open = PICKER_BOARDS.map((b) => ({ ...b, stages: b.stages.map((st) => (['st-pre', 'cl-resp'].includes(st.id) ? { ...st, manual_move: true, move_restriction: null } : st)) }))
+    const { context, page, state } = await pickerApp(async () => ({ status: 409, body: { detail: HOLD_DETAIL, code: 'pre_operation_hold_off', gate: { key: 'pre_operation_hold', requires: [] } } }), { boards: open })
+    await openPicker(page)
+    assert.equal(await picker(page).locator('[data-stage-id="st-pre"]').getAttribute('data-block'), null)
+    await picker(page).locator(`[data-board-id="${COLD}"]`).click()
+    assert.equal(await picker(page).locator('[data-stage-id="cl-resp"]').getAttribute('data-block'), null)
+    assert.equal(await picker(page).locator('[data-stage-id="cl-resf"]').getAttribute('data-block'), 'automation', 'its own metadata still applies')
+    await picker(page).locator(`[data-board-id="${ACTIVE}"]`).click()
+    await picker(page).locator('[data-stage-id="st-pre"]').click()
+    await until(async () => state.moveCalls.length === 1, 'sent: the server decides')
+    assert.deepEqual(state.moveCalls[0].body, { expected_version: 4, board: ACTIVE, stage: 'st-pre' })
+    await until(async () => (await toastText(page)).trim() === HOLD_DETAIL, 'its refusal shown, not a move')
+    assert.equal(await chip(page).getAttribute('aria-label'), 'Stage: Active Leads, Discovery. Change stage')
+    await context.close()
+  }
+})
+
+// --- D2.2c-4: the Under Contract hand-off ---------------------------------------------------------
+
+// The ten built-in deal types (backend deal_types.DEFAULTS); Retail Listing is the listing type.
+const UC_TYPES = [
+  ['novation', 'Novation'], ['cash', 'Cash'], ['creative', 'Creative'], ['wholetail', 'Wholetail'], ['fix_and_flip', 'Fix and Flip'],
+  ['buy_and_hold', 'Buy and Hold'], ['jv', 'JV'], ['retail_listing', 'Retail Listing'], ['cash_mls', 'Cash MLS'], ['pending_on_hold_future', 'Pending / On Hold / Future'],
+].map(([key, label], i) => fopt(400 + i, key, label, { position: i, contract_fields: key !== 'retail_listing', listing_fields: key === 'retail_listing' }))
+const UC_TYPE = (key) => UC_TYPES.find((t) => t.key === key)
+const M_ANA = fopt(501, 'ana', 'Ana Dispo')
+const M_BEN = fopt(502, 'ben', 'Ben Both')
+const M_CAL = fopt(503, 'cal', 'Cal TC')
+const ucField = (name, type, required, over = {}) => ({ name, type, required, required_when: null, otherwise_required: null, depends_on: null, options: null, applies_when: null, default: null, ...over })
+const ucWhen = (flag) => ({ field: 'deal_type', option_flag: flag })
+/** GET move-forms/ with the Under Contract form exactly as move_forms._forms() builds it (plus the other gates). */
+const handoffForms = ({ dispoDefault = M_ANA.id, tcDefault = M_CAL.id } = {}) => ({
+  gates: [
+    { key: 'under_contract', supported: true, refusal_code: null, form: { fields: [
+      ucField('deal_type', 'choice', 'yes', { options: UC_TYPES }),
+      ucField('contract_price', 'decimal', 'yes', { applies_when: ucWhen('contract_fields') }),
+      ucField('listed_at', 'decimal', 'yes', { applies_when: ucWhen('listing_fields') }),
+      ucField('projected_fee', 'decimal', 'yes'),
+      ucField('scheduled_closing_date', 'date', 'no'),
+      ucField('contract_sent_on', 'date', 'no', { applies_when: ucWhen('contract_fields') }),
+      ucField('listing_agreement_sent_on', 'date', 'no', { applies_when: ucWhen('listing_fields') }),
+      ucField('dispo', 'member', 'conditional', { options: [M_ANA, M_BEN], required_when: ucWhen('contract_fields'), otherwise_required: 'no', default: dispoDefault }),
+      ucField('tc', 'member', 'yes', { options: [M_BEN, M_CAL], default: tcDefault }),
+      ucField('note', 'text', 'no'),
+    ] } },
+    ...PICKER_FORMS.gates,
+  ],
+})
+const UC_REF = ref(OPS_UC, 'under_contract', 'Under Contract')
+const OP_UC = ref('op-uc', 'under_contract', 'Under Contract')
+const openDeal = (over = {}) => ({
+  id: uid(900), deal_type: { id: UC_TYPE('retail_listing').id, key: 'retail_listing', label: 'Retail Listing' }, status: 'open',
+  contract_price: null, listed_at: '249900.00', projected_fee: '12500.00', scheduled_closing_date: '2027-02-15',
+  contract_sent_on: null, listing_agreement_sent_on: '2027-01-06', opened_at: '2026-12-30T15:30:00Z', ...over,
+})
+const handedOff = (deal = openDeal()) => ({ status: 200, body: { ...leadAt(UC_REF, OP_UC, 5), current_deal: deal, seats: [{ role: 'tc', membership_id: M_CAL.id, assigned_at: '2026-12-30T15:30:00Z' }] } })
+const fieldValue = (page, name) => dialog(page).locator(`[data-field="${name}"] select, [data-field="${name}"] input, [data-field="${name}"] textarea`).inputValue()
+const fill = (page, name, value) => dialog(page).locator(`[data-field="${name}"] input, [data-field="${name}"] textarea`).fill(value)
+const shownFields = (page) => dialog(page).locator('[data-field]').evaluateAll((els) => els.map((e) => e.dataset.field))
+const dealText = (page, field) => page.locator(`[data-testid=lead-deal] [data-deal-field="${field}"]`).innerText()
+const toUnderContract = async (page, stageId = 'op-uc') => {
+  await openPicker(page)
+  await picker(page).locator(`[data-board-id="${OPS_UC}"]`).click()
+  await picker(page).locator(`[data-stage-id="${stageId}"]`).click()
+}
+
+test('D2.2c-4 Lead Detail: a Sales lead into Under Contract opens "Move to Under Contract" with nothing sent; the server form, defaults and variants', async () => {
+  const { context, page, state, errors } = await pickerApp(async () => handedOff(), { moveForms: handoffForms() })
+  assert.equal(await page.getByTestId('lead-deal').innerText().then((t) => t.includes('No open deal.')), true, 'no current deal yet')
+  await toUnderContract(page)
+  await dialog(page).waitFor()
+  assert.equal(await dialog(page).getByRole('heading').first().innerText(), 'Move to Under Contract')
+  assert.equal(await dialog(page).getAttribute('data-gate'), 'under_contract')
+  assert.equal(state.moveCalls.length, 0, 'the hand-off form comes first: no plain POST')
+  await until(async () => (await optionLabels(page, 'deal_type')).length === 11, 'the deal types from the server')
+  assert.deepEqual(await optionLabels(page, 'deal_type'), ['Choose…', ...UC_TYPES.map((t) => t.label)], 'all ten, in the server order')
+  assert.deepEqual(await optionLabels(page, 'dispo'), ['Choose a member…', 'Ana Dispo', 'Ben Both'], 'eligible members only')
+  assert.deepEqual(await optionLabels(page, 'tc'), ['Choose a member…', 'Ben Both', 'Cal TC'])
+  assert.deepEqual([await fieldValue(page, 'dispo'), await fieldValue(page, 'tc')], [M_ANA.id, M_CAL.id], 'the H5 defaults preselected')
+  assert.deepEqual(await shownFields(page), ['deal_type', 'projected_fee', 'scheduled_closing_date', 'dispo', 'tc', 'note'], 'the variant fields wait for a deal type')
+
+  await submitDialog(page)
+  assert.equal(await fieldError(page, 'deal_type'), 'Choose a deal type.')
+  assert.equal(await fieldError(page, 'projected_fee'), 'Projected fee is required.')
+  assert.equal(state.moveCalls.length, 0, 'nothing sent while required fields are empty')
+
+  await choose(page, 'deal_type', 'Cash')
+  assert.deepEqual(await shownFields(page), ['deal_type', 'contract_price', 'projected_fee', 'scheduled_closing_date', 'contract_sent_on', 'dispo', 'tc', 'note'])
+  assert.equal(await dialog(page).locator('[data-field="dispo"] label').textContent(), 'Dispo (required)')
+  await fill(page, 'contract_price', '185,000')
+  await choose(page, 'deal_type', 'Retail Listing')
+  assert.deepEqual(await shownFields(page), ['deal_type', 'listed_at', 'projected_fee', 'scheduled_closing_date', 'listing_agreement_sent_on', 'dispo', 'tc', 'note'], 'Retail Listing: Listed at instead')
+  assert.equal(await dialog(page).locator('[data-field="listed_at"] label').textContent(), 'Listed at (required)')
+  assert.equal(await dialog(page).locator('[data-field="dispo"] label').textContent(), 'Dispo', 'optional for Retail Listing')
+  await fill(page, 'listed_at', '$249,900')
+  await fill(page, 'projected_fee', '12500')
+  await fill(page, 'scheduled_closing_date', '2027-02-15')
+  await fill(page, 'listing_agreement_sent_on', '2027-01-06')
+  await choose(page, 'dispo', 'Choose a member…')
+  await fill(page, 'note', '  Listing signed  ')
+  await submitDialog(page)
+
+  await until(async () => state.moveCalls.length === 1, 'sent once')
+  const { body } = state.moveCalls[0]
+  assert.deepEqual(Object.keys(body), ['expected_version', 'board', 'stage', 'form', 'request_id'])
+  assert.deepEqual({ ...body, request_id: 'x' }, {
+    expected_version: 4, board: OPS_UC, stage: 'op-uc', request_id: 'x',
+    form: { gate: 'under_contract', deal_type: UC_TYPE('retail_listing').id, listed_at: '249900', projected_fee: '12500', scheduled_closing_date: '2027-02-15', listing_agreement_sent_on: '2027-01-06', tc: M_CAL.id, note: 'Listing signed' },
+  }, 'no contract price (typed earlier), no Dispo')
+  assert.match(body.request_id, UUID4)
+  await until(async () => (await dialog(page).count()) === 0, 'closed')
+  await until(async () => (await leadVersion(page)) === '5', 'the lead read again')
+  assert.equal(await dealText(page, 'deal_type'), 'Retail Listing')
+  assert.equal(await dealText(page, 'status'), 'Open')
+  assert.equal(await dealText(page, 'listed_at'), '$249,900')
+  assert.equal(await page.locator('[data-deal-field="contract_price"]').count(), 0, 'Listed at instead of the contract price')
+  assert.equal(await dealText(page, 'projected_fee'), '$12,500')
+  assert.equal(await dealText(page, 'scheduled_closing_date'), 'Feb 15, 2027')
+  assert.equal(await dealText(page, 'listing_agreement_sent_on'), 'Jan 6, 2027')
+  assert.equal(await dealText(page, 'opened_at'), 'Dec 30, 2026')
+  assert.ok((await page.getByTestId('lead-seats').innerText()).includes('TC'), 'the seats are the server\'s')
+  assert.equal(state.moveCalls.length, 1, 'never resent')
+  assert.deepEqual(state.unexpected, [])
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.2c-4 Lead Detail: Cancel, Escape and the close button send nothing; a contract deal sends the contract fields and Dispo', async () => {
+  const { context, page, state } = await pickerApp(async () => handedOff(openDeal({ deal_type: { id: UC_TYPE('cash').id, key: 'cash', label: 'Cash' }, contract_price: '185000.00', listed_at: null, contract_sent_on: '2027-01-04', listing_agreement_sent_on: null })), { moveForms: handoffForms({ dispoDefault: null, tcDefault: null }) })
+  for (const close of [
+    () => dialog(page).getByRole('button', { name: 'Cancel' }).click(),
+    () => page.keyboard.press('Escape'),
+    () => dialog(page).getByRole('button', { name: 'Close' }).click(),
+  ]) {
+    await toUnderContract(page, 'op-esc')
+    await dialog(page).waitFor()
+    await until(async () => (await optionLabels(page, 'deal_type')).length === 11, 'loaded')
+    await choose(page, 'deal_type', 'Novation')
+    await close()
+    await until(async () => (await dialog(page).count()) === 0, 'closed')
+  }
+  assert.equal(state.moveCalls.length, 0, 'no POST from cancelling')
+  assert.equal(await chip(page).isEnabled(), true, 'nothing locked')
+
+  await toUnderContract(page, 'op-esc')
+  await until(async () => (await optionLabels(page, 'deal_type')).length === 11, 'loaded')
+  assert.deepEqual([await fieldValue(page, 'deal_type'), await fieldValue(page, 'dispo'), await fieldValue(page, 'tc')], ['', '', ''], 'opens empty again; no defaults set')
+  await choose(page, 'deal_type', 'Cash')
+  await fill(page, 'contract_price', '185000')
+  await fill(page, 'projected_fee', '12500.50')
+  await submitDialog(page)
+  assert.equal(await fieldError(page, 'dispo'), 'Choose the Dispo.')
+  assert.equal(await fieldError(page, 'tc'), 'Choose the TC.')
+  await choose(page, 'dispo', 'Ben Both')
+  await choose(page, 'tc', 'Ben Both')
+  await fill(page, 'contract_sent_on', '2027-01-04')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 1, 'sent')
+  assert.deepEqual(state.moveCalls[0].body.form, { gate: 'under_contract', deal_type: UC_TYPE('cash').id, contract_price: '185000', projected_fee: '12500.50', contract_sent_on: '2027-01-04', dispo: M_BEN.id, tc: M_BEN.id }, 'one member may hold both seats')
+  assert.equal(state.moveCalls[0].body.stage, 'op-esc', 'the chosen Under Contract stage')
+  await until(async () => (await leadVersion(page)) === '5', 'read again')
+  assert.equal(await dealText(page, 'contract_price'), '$185,000')
+  assert.equal(await dealText(page, 'contract_sent_on'), 'Jan 4, 2027')
+  assert.equal(await page.locator('[data-deal-field="listed_at"]').count(), 0)
+  await context.close()
+})
+
+test('D2.2c-4 Lead Detail: an Operations lead moved into Under Contract is an ordinary move (no form); closed and cancelled deals are not current', async () => {
+  const opsLead = { ...leadAt(ref(OPS_CLOSED, 'closed', 'Closed'), ref('op-closed', 'closed', 'Closed'), 4), current_deal: openDeal({ status: 'closed' }) }
+  const { context, page, state } = await pickerApp(async () => ({ status: 200, body: { ...leadAt(UC_REF, OP_UC, 5), current_deal: null } }), {
+    moveForms: handoffForms(), onLead: async () => ({ status: 200, body: opsLead }),
+  })
+  assert.ok((await page.getByTestId('lead-deal').innerText()).includes('No open deal.'), 'a closed deal is not shown as current')
+  await toUnderContract(page)
+  await until(async () => state.moveCalls.length === 1, 'sent at once')
+  assert.deepEqual(state.moveCalls[0].body, { expected_version: 4, board: OPS_UC, stage: 'op-uc' }, 'no form, no request id')
+  assert.equal(await dialog(page).count(), 0, 'no hand-off dialog')
+  assert.equal(state.formCalls, 0)
+  await context.close()
+})
+
+test('D2.2c-4 server answers: seat codes keep the dialog open and clear the member; seat_already_held stays open; deal_already_open closes and reports', async () => {
+  let answers = []
+  const { context, page, state } = await pickerApp(async (call, n) => answers[n - 1], { moveForms: handoffForms() })
+  answers = [
+    { status: 400, body: { detail: 'Some form fields are not valid.', code: 'move_form_invalid', fields: { tc: [{ code: 'seat_holder_ineligible' }] } } },
+    { status: 409, body: { detail: 'A chosen seat already has a different holder.', code: 'seat_already_held', fields: { dispo: [{ code: 'seat_already_held' }] } } },
+    { status: 409, body: { detail: 'This lead already has an open deal.', code: 'deal_already_open' } },
+  ]
+  await toUnderContract(page)
+  await until(async () => (await optionLabels(page, 'deal_type')).length === 11, 'loaded')
+  await choose(page, 'deal_type', 'Cash')
+  await fill(page, 'contract_price', '185000')
+  await fill(page, 'projected_fee', '12500')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 1, 'first')
+  await until(async () => (await fieldShown(page, 'tc')) === 1 && (await dialog(page).locator('[data-field="tc"] [role="alert"]').count()) === 1, 'the TC error')
+  assert.equal(await fieldError(page, 'tc'), 'That member no longer has the job role to be the TC. Choose another.')
+  assert.equal(await fieldValue(page, 'tc'), '', 'the refused member is cleared')
+  assert.deepEqual([await fieldValue(page, 'contract_price'), await fieldValue(page, 'projected_fee'), await fieldValue(page, 'dispo')], ['185000', '12500', M_ANA.id], 'the rest is kept')
+  await until(async () => state.formCalls === 2, 'the members read again')
+  const firstId = state.moveCalls[0].body.request_id
+
+  await choose(page, 'tc', 'Cal TC')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 2, 'second')
+  assert.notEqual(state.moveCalls[1].body.request_id, firstId, 'a corrected submission gets a new request id')
+  await until(async () => (await dialog(page).locator('[data-field="dispo"] [role="alert"]').count()) === 1, 'the Dispo error')
+  assert.equal(await fieldError(page, 'dispo'), 'This lead already has a different Dispo. Choose its current Dispo, or cancel.')
+  assert.equal(await fieldValue(page, 'dispo'), M_ANA.id, 'still eligible: kept')
+
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 3, 'third')
+  await until(async () => (await dialog(page).count()) === 0, 'a refusal the form cannot fix closes it')
+  await until(async () => /already has an open deal, so it was not handed off again\. The lead was refreshed\./.test(await toastText(page)), 'reported')
+  assert.equal(state.moveCalls.length, 3, 'nothing resent automatically')
+  await context.close()
+})
+
+test('D2.2c-4 an unanswered hand-off POST is settled by reading the lead, never resent', async () => {
+  const { context, page, state, box } = await pickerApp(async () => { box.lead = handedOff().body; return 'drop' }, { moveForms: handoffForms() })
+  await toUnderContract(page)
+  await until(async () => (await optionLabels(page, 'deal_type')).length === 11, 'loaded')
+  await choose(page, 'deal_type', 'Cash')
+  await fill(page, 'contract_price', '1')
+  await fill(page, 'projected_fee', '1')
+  await submitDialog(page)
+  await until(async () => /Moved to Under Contract \(confirmed after a connection problem\)/.test(await toastText(page)), 'confirmed by a read', 8000)
+  await until(async () => (await leadVersion(page)) === '5', 'shown')
+  assert.equal(state.moveCalls.length, 1, 'never resent')
+  assert.ok(state.leadCalls.length >= 2, 'the lead was read to settle it')
+  await context.close()
+})
+
+test('D2.2c-4 board: a Sales card dropped on the Under Contract hand-off column opens the form; the hand-off goes to the Operations board\'s first stage', async () => {
+  const withGate = { ...VIEWS[ACTIVE], handoff: { ...VIEWS[ACTIVE].handoff, entry_gate: { key: 'under_contract', supported: true } } }
+  const g = gate()
+  const { context, page, state, errors } = await openApp({
+    permissions: EDITOR, views: { ...VIEWS, [ACTIVE]: withGate }, moveForms: handoffForms(),
+    onMove: async () => { await g.promise; return { status: 200, body: { ...leadDetail('L2', 1041, OP_UC, 4), board: UC_REF } } },
+  })
+  await signInTo(page, '/pipeline')
+  await page.locator('[data-card-id="L2"]').waitFor()
+  assert.deepEqual(await page.locator('[data-drop-target="true"]').evaluateAll((els) => els.map((e) => e.dataset.columnId)), ['st-new', 'st-disc', 'st-pre', 'handoff'], 'the hand-off accepts drops')
+  assert.equal(await page.locator('[data-card-id="D1"]').getAttribute('aria-roledescription'), null, 'its cards are still not draggable')
+  await pointerMove(page, 'L2', 'handoff')
+  await dialog(page).waitFor()
+  assert.equal(await dialog(page).getByRole('heading').first().innerText(), 'Move to Under Contract')
+  assert.equal(state.moveCalls.length, 0)
+  await until(async () => (await optionLabels(page, 'deal_type')).length === 11, 'loaded')
+  await choose(page, 'deal_type', 'Wholetail')
+  await fill(page, 'contract_price', '210000')
+  await fill(page, 'projected_fee', '15000')
+  await submitDialog(page)
+  await until(async () => state.moveCalls.length === 1, 'sent')
+  assert.deepEqual({ ...state.moveCalls[0].body, request_id: 'x' }, {
+    expected_version: 3, board: OPS_UC, stage: 'op-uc', request_id: 'x',
+    form: { gate: 'under_contract', deal_type: UC_TYPE('wholetail').id, contract_price: '210000', projected_fee: '15000', dispo: M_ANA.id, tc: M_CAL.id },
+  }, 'the Operations board and its first stage; the defaults sent as chosen')
+  await until(async () => (await colCount(page, 'handoff')) === '11', 'shown in the hand-off while it runs')
+  assert.equal(await colCount(page, 'st-new'), '119')
+  g.open()
+  await until(async () => (await dialog(page).count()) === 0, 'closed')
+  await until(async () => /Moved to Under Contract/.test(await toastText(page)), 'reported')
+  assert.equal(state.moveCalls.length, 1)
+  assert.deepEqual(errors, [])
+
+  // Cancelling a hand-off drop changes nothing.
+  await page.locator('[data-card-id="L1"]').waitFor()
+  await pointerMove(page, 'L1', 'handoff')
+  await dialog(page).waitFor()
+  await page.keyboard.press('Escape')
+  await until(async () => (await dialog(page).count()) === 0, 'closed')
+  assert.equal(state.moveCalls.length, 1, 'no POST')
+  await context.close()
+})
+
+test('D2.2c-4 board: an Operations stage move into Under Contract stays an ordinary drag (no form)', async () => {
+  const opsView = { ...VIEWS[OPS_UC], columns: VIEWS[OPS_UC].columns.map((c) => (c.id === 'op-esc' ? { ...c, cards: [card('D3', 702, { board: UC_REF, stage: ref('op-esc', 'in_escrow', 'In Escrow') })] } : c)) }
+  const { context, page, state } = await openApp({
+    permissions: EDITOR, views: { ...VIEWS, [OPS_UC]: opsView }, moveForms: handoffForms(),
+    onMove: async () => ({ status: 200, body: { ...leadDetail('D3', 702, OP_UC, 4), board: UC_REF } }),
+  })
+  await signInTo(page, `/transactions?board=${OPS_UC}`)
+  await page.locator('[data-card-id="D3"]').waitFor()
+  await pointerMove(page, 'D3', 'op-uc')
+  await until(async () => state.moveCalls.length === 1, 'sent at once')
+  assert.deepEqual(state.moveCalls[0].body, { expected_version: 3, board: OPS_UC, stage: 'op-uc' })
+  assert.equal(await dialog(page).count(), 0)
   await context.close()
 })

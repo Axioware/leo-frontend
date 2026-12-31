@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpDown, Phone } from 'lucide-react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiBoardFilters, type TagOptions } from '@/components/crm/ApiBoardFilters'
 import { ApiKanbanBoard, type ApiBoardMoves } from '@/components/crm/ApiKanbanBoard'
 import { pillTrigger } from '@/components/crm/BoardControls'
 import { BoardPageSkeleton } from '@/components/crm/BoardSkeleton'
+import { GatedMoveDialog } from '@/components/crm/GatedMoveDialog'
 import { PageBand } from '@/components/page/PageBand'
 import { PageContainer } from '@/components/page/PageContainer'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { adaptBoardCards, supportedCardFields, type BoardCardModel } from '@/lib/board-adapter'
 import {
-  applyMoveOverlay, confirmMove, dropDecision, markUnresolved, moveOutcomeMessage, rollbackMove, runMove, settleOverlay, startMove,
-  type MoveAttempt, type MoveEffects, type MoveOverlay,
+  applyMoveOverlay, confirmMove, dropDecision, markUnresolved, rollbackMove, settleOverlay, startMove,
+  type MoveAttempt, type MoveFailure, type MoveOutcome, type MoveOverlay,
 } from '@/lib/board-moves'
+import { HANDOFF_GATE, dialogTitle, fallbackMayOpen, handoffEntryOf, opensDialog, type HandoffEntry } from '@/lib/move-forms'
+import { executeMove } from '@/lib/move-runner'
+import { useGatedMove } from '@/hooks/useGatedMove'
 import {
   canLoadMore, columnCards, columnsFor, emptyBoardPaging, isCancelled, pageCancelled, pageErrorOf, pageFailed, pageLoaded, pageStarted, pagingGeneration, pagingOf,
   updateColumn, type BoardPagingState,
@@ -30,12 +33,34 @@ import { cn } from '@/lib/utils'
 import { apiClient } from '@/services/api/client'
 import { fetchBoardView, fetchColumnPage, fetchHandoffPage, listBoards, listTags } from '@/services/api/boards'
 import { useAuthStore } from '@/stores/auth.store'
-import { moveReconciler, overlayOf, useBoardMovesStore } from '@/stores/boardMoves.store'
+import { isLeadMoving, leadMovesOf, moveReconciler, overlayOf, useBoardMovesStore } from '@/stores/boardMoves.store'
 import { useBoardPrefs } from '@/stores/boardPrefs.store'
 import { useUiStore } from '@/stores/ui.store'
 import type { BoardKind, BoardListItem } from '@/types/api/board'
+import type { MoveFormSubmission } from '@/types/api/lead'
 
 interface ApiBoardPageProps { kind: BoardKind; title: string }
+
+/**
+ * D2.2c: a drop on a gated column, waiting for its form. Nothing is in the move overlay and nothing
+ * was sent: the card, its version and the board snapshot are kept from the drop, so the move that
+ * starts on submit is exactly the one the user dropped.
+ */
+interface GatedMove {
+  card: BoardCardModel
+  from: BoardColumnModel
+  to: BoardColumnModel
+  boardId: string
+  generation: string
+  gateKey: string
+  /**
+   * D2.2c-4: a drop on the hand-off column: the Operations stage the hand-off lands on (the source
+   * board's first stage). The move is sent there; the board shows it in the hand-off column.
+   */
+  dest?: HandoffEntry
+  /** This submission's id: generated when the dialog opens, replaced after a definite refusal, kept with an attempt whose outcome is unknown. */
+  requestId: string
+}
 
 function Notice({ title, children, action }: { title: string; children?: React.ReactNode; action?: React.ReactNode }) {
   return (
@@ -69,7 +94,9 @@ function Tabs({ boards, model, activeId, onSelect }: { boards: BoardListItem[]; 
  * D2.0 endpoints through the app's one session; a failed request shows an error, never demo data.
  * Stage moves (D2.2): a member with leads.edit drags a card to another stage column of the board;
  * the move is shown at once from an overlay kept apart from the server data, sent once, and the
- * board views are fetched again afterwards (see lib/board-moves.ts). Not offered: reordering,
+ * board views are fetched again afterwards (see lib/board-moves.ts). D2.2c-4: on the Sales board, a
+ * card dropped on the "Under Contract" hand-off column opens "Move to Under Contract"; once
+ * submitted, the lead is moved to the Operations board's first stage (the hand-off). Not offered: reordering,
  * moves to another board, column editing, tab dragging, saved filters, Channel / Vendor,
  * table view, New Lead and financial totals. Search, Temp, Date lead created and
  * Tags go to the server (D2.1d); like the demo board, they live in this page's state, so they stay
@@ -78,6 +105,11 @@ function Tabs({ boards, model, activeId, onSelect }: { boards: BoardListItem[]; 
  */
 export function ApiBoardPage({ kind, title }: ApiBoardPageProps) {
   const navigate = useNavigate()
+  const location = useLocation()
+  // D1a-1: a card opens the API-backed lead page; "Back" there returns to this board's URL (path and
+  // query string, e.g. ?board=). Search, filters and Load more pages are this page's state, not URL
+  // parameters, so they are not restored.
+  const openLead = (card: BoardCardModel) => navigate(`/leads/${encodeURIComponent(card.id)}`, { state: { from: `${location.pathname}${location.search}` } })
   const [params, setParams] = useSearchParams()
   const companyId = useAuthStore((s) => s.context?.company.id ?? null)
   const membershipId = useAuthStore((s) => s.context?.membership.id ?? null)
@@ -90,7 +122,6 @@ export function ApiBoardPage({ kind, title }: ApiBoardPageProps) {
   const cardFields = useBoardPrefs((s) => s.boards[demoBoard].cardFields)
   const handoffFolded = useBoardPrefs((s) => s.boards[demoBoard].ucFolded)
   const setPrefs = useBoardPrefs((s) => s.setPrefs)
-  const [opened, setOpened] = useState<BoardCardModel | null>(null)
   const requestedId = params.get('board')
   const fields = supportedCardFields(cardFields)
   // The filters in force. The overview, every page request, the cache key and the paging snapshot
@@ -236,56 +267,136 @@ export function ApiBoardPage({ kind, title }: ApiBoardPageProps) {
   // mutation and sending it later on reconnect.
   const moveMutation = useMutation({
     networkMode: 'always',
-    mutationFn: async ({ attempt, targetName }: { attempt: MoveAttempt; targetName: string }) => {
+    mutationFn: async ({ attempt, targetName, onRefused, overlayColumn }: {
+      attempt: MoveAttempt
+      targetName: string
+      /** Handles a refusal itself (the gated-move dialog); true: no toast. */
+      onRefused?: (failure: MoveFailure) => boolean
+      /** The column of this board that shows the lead at a confirmed stage (a hand-off: the hand-off column). Default: the stage itself. */
+      overlayColumn?: (stageId: string) => string
+    }) => {
       const update = (change: (o: MoveOverlay) => MoveOverlay) => useBoardMovesStore.getState().updateOverlay(attempt.companyId, change)
-      const fx: MoveEffects = {
-        post: apiClient.post,
-        get: apiClient.get,
-        confirmed: (version, stageId) => update((o) => confirmMove(o, attempt.leadId, version, Date.now(), stageId)),
-        rolledBack: () => update((o) => rollbackMove(o, attempt.leadId)),
-        unresolved: () => update((o) => markUnresolved(o, attempt.leadId, Date.now())),
-        refreshViews: () => void queryClient.invalidateQueries({ queryKey: boardKeys.views(attempt.companyId) }),
-        refreshBoards: () => void queryClient.invalidateQueries({ queryKey: boardKeys.list(attempt.companyId) }),
-        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-      }
-      const outcome = await runMove(attempt, fx)
-      if (outcome.kind === 'refused' && outcome.failure.disableDragging && membershipId) useBoardMovesStore.getState().denyMoves(membershipId)
-      useUiStore.getState().showToast(moveOutcomeMessage(outcome, targetName))
-      if (outcome.kind === 'unresolved') {
-        // Established outcomes are always reported; a still-unknown one when asked (Check again)
-        // or when the automatic reads have run out.
-        moveReconciler.track(attempt, fx, (later, { manual, exhausted }) => {
-          if (later.kind !== 'unresolved' || manual || exhausted) useUiStore.getState().showToast(moveOutcomeMessage(later, targetName))
-        })
-      }
-      return outcome
+      // The shared move (lib/move-runner.ts); this board's lock is the overlay entry.
+      return executeMove({
+        attempt, targetName, onRefused, queryClient, membershipId,
+        lock: {
+          confirmed: (version, stageId) => update((o) => confirmMove(o, attempt.leadId, version, Date.now(), overlayColumn ? overlayColumn(stageId) : stageId)),
+          rolledBack: () => update((o) => rollbackMove(o, attempt.leadId)),
+          unresolved: () => update((o) => markUnresolved(o, attempt.leadId, Date.now())),
+        },
+      })
     },
   })
+
+  // D2.2c gated moves (Cancelled): the form is collected BEFORE the move starts. One dialog at a
+  // time (hooks/useGatedMove.ts, shared with the Lead Detail page).
+  const gatedMove = useGatedMove<GatedMove>()
+  const gated = gatedMove.gated
+  const gatedRef = gatedMove.ref
+  const openGated = (card: Card, from: BoardColumnModel, to: BoardColumnModel, gateKey: string, boardId: string, gen: string, dest?: HandoffEntry) =>
+    gatedMove.open({ card, from, to, boardId, generation: gen, gateKey, ...(dest ? { dest } : {}) })
+  const closeGated = gatedMove.close
+
+  /** Records the move in the overlay and sends it once; null when the lead is already moving (nothing is sent). */
+  const beginMove = (
+    m: { card: Card; from: BoardColumnModel; to: BoardColumnModel; boardId: string; generation: string; dest?: HandoffEntry },
+    extra: { form?: MoveFormSubmission; requestId?: string; onRefused?: (failure: MoveFailure) => boolean } = {},
+  ): Promise<MoveOutcome> | null => {
+    if (!companyId) return null
+    // A lead moving from its Lead Detail page (D1a-2) is locked here too: nothing is sent.
+    if (Object.hasOwn(leadMovesOf(useBoardMovesStore.getState(), companyId), m.card.id)) return null
+    let started = false
+    useBoardMovesStore.getState().updateOverlay(companyId, (o) => {
+      const next = startMove(o, { leadId: m.card.id, boardId: m.boardId, generation: m.generation, fromColumnId: m.from.id, toColumnId: m.to.id, card: m.card })
+      started = next !== null
+      return next ?? o
+    })
+    if (!started) return null // this lead is already moving (or its move is unresolved): nothing is sent
+    // A hand-off is sent to its Operations stage; while it is shown on this board, any stage of the
+    // Operations source board is the hand-off column.
+    const dest = m.dest
+    const sourceStages = dest ? new Set((boardsQuery.data?.find((b) => b.id === dest.boardId)?.stages ?? []).map((st) => st.id).concat(dest.stageId)) : null
+    return moveMutation.mutateAsync({
+      attempt: {
+        companyId, leadId: m.card.id, boardId: dest?.boardId ?? m.boardId, fromStageId: m.from.id, toStageId: dest?.stageId ?? m.to.id, expectedVersion: m.card.version,
+        ...(extra.form ? { form: extra.form, requestId: extra.requestId } : {}),
+      },
+      targetName: m.to.name,
+      onRefused: extra.onRefused,
+      ...(sourceStages ? { overlayColumn: (stageId: string) => (sourceStages.has(stageId) ? m.to.id : stageId) } : {}),
+    })
+  }
+
   const startCardMove = (card: Card, from: BoardColumnModel, to: BoardColumnModel) => {
     if (!model || !companyId || !generation || !canEdit || movesDenied) return
     const decision = dropDecision(from, to)
     if (!decision.ok) return
-    let started = false
-    useBoardMovesStore.getState().updateOverlay(companyId, (o) => {
-      const next = startMove(o, { leadId: card.id, boardId: model.boardId, generation, fromColumnId: from.id, toColumnId: to.id, card })
-      started = next !== null
-      return next ?? o
-    })
-    if (!started) return // this lead is already moving (or its move is unresolved): nothing is sent
-    moveMutation.mutate({
-      attempt: { companyId, leadId: card.id, boardId: model.boardId, fromStageId: from.id, toStageId: decision.stageId, expectedVersion: card.version },
-      targetName: to.name,
-    })
+    const m = { card, from, to, boardId: model.boardId, generation }
+    if (to.kind === 'handoff') {
+      // D2.2c-4: the hand-off. dropDecision accepted it only because the column accepts hand-offs
+      // (the server's Under Contract entry gate, from this Sales board). The form comes first; the
+      // move goes to the Operations board's first stage. Opened on the next tick (see below).
+      const dest = handoffEntryOf(boardsQuery.data, to.sourceBoardId)
+      if (!dest) {
+        useUiStore.getState().showToast(`The ${to.name} board's stages couldn't be read, so lead #${card.number} wasn't handed off. Try again.`)
+        void boardsQuery.refetch()
+        return
+      }
+      window.setTimeout(() => {
+        if (fallbackMayOpen(gatedRef.current) && !isLeadMoving(useBoardMovesStore.getState(), companyId, card.id)) openGated(card, from, to, HANDOFF_GATE, m.boardId, m.generation, dest)
+      }, 0)
+      return
+    }
+    if (opensDialog(to.moveGate)) {
+      // A gated column: ask for the form first. Nothing is shown as moved and nothing is sent yet.
+      // Opened on the next tick: a pointer drop ends inside the drag's own pointer events, which the
+      // dialog would otherwise take for a press outside it (and close on the next press).
+      const gateKey = (to.moveGate as { key: string }).key
+      window.setTimeout(() => {
+        // Never over an open dialog (the modal dialog blocks the board, so this is only a guard).
+        if (fallbackMayOpen(gatedRef.current) && !isLeadMoving(useBoardMovesStore.getState(), companyId, card.id)) openGated(card, from, to, gateKey, m.boardId, m.generation)
+      }, 0)
+      return
+    }
+    // A plain move. Should the server ask for a form the board had no hint of (move_form_required
+    // for a gate the board offers a dialog for), the dialog opens instead of a message.
+    const onRefused = (failure: MoveFailure) => {
+      const gate = failure.kind === 'formRequired' ? failure.gate : undefined
+      if (!gate || !opensDialog({ key: gate.key, supported: gate.supported === true })) return false
+      if (!fallbackMayOpen(gatedRef.current)) {
+        // Another lead's form is open: it is never replaced. This move stays refused (rolled back).
+        useUiStore.getState().showToast(`Lead #${card.number} needs a form to move to ${to.name}, so it was not moved. Finish the open form, then move it again.`)
+        return true
+      }
+      openGated(card, from, to, gate.key, m.boardId, m.generation)
+      return true
+    }
+    beginMove(m, { onRefused })?.catch(() => undefined)
   }
+
+  const submitGated = (form: MoveFormSubmission) =>
+    gatedMove.submit(form, (g, f, onRefused) => beginMove(g, { form: f, requestId: g.requestId, onRefused }))
   const shown = model
     ? applyMoveOverlay(model.columns.map((c) => {
       const p = pagingOf(c, columnPaging[c.id])
       return { id: c.id, kind: c.kind, key: c.key, name: c.name, count: c.count, cards: columnCards(c, p), hasMore: p.cursor !== null }
     }), overlay, { boardId: model.boardId, generation })
     : null
+  // Leads moving from their Lead Detail page (D1a-2) are shown busy where the server data has them
+  // (never drawn anywhere else) and cannot be dragged; an unresolved one offers Check again.
+  const leadMoves = useBoardMovesStore((s) => leadMovesOf(s, companyId))
+  const busy = useMemo(() => {
+    if (!shown) return null
+    const ids = Object.keys(leadMoves)
+    if (ids.length === 0) return { pending: shown.pending, unresolved: shown.unresolved }
+    return {
+      pending: new Set([...shown.pending, ...ids]),
+      unresolved: new Set([...shown.unresolved, ...ids.filter((id) => leadMoves[id].status === 'unresolved')]),
+    }
+  }, [shown, leadMoves])
   const checkAgain = (card: Card) => { if (companyId) void moveReconciler.checkNow(companyId, card.id) }
-  const moves: ApiBoardMoves | undefined = canEdit && !movesDenied && shown
-    ? { pending: shown.pending, unresolved: shown.unresolved, onMove: startCardMove, onCheckAgain: checkAgain }
+  const moves: ApiBoardMoves | undefined = canEdit && !movesDenied && busy
+    ? { pending: busy.pending, unresolved: busy.unresolved, onMove: startCardMove, onCheckAgain: checkAgain }
     : undefined
 
   const openBoard = (id: string) => setParams((p) => { p.set('board', id); return p })
@@ -325,7 +436,7 @@ export function ApiBoardPage({ kind, title }: ApiBoardPageProps) {
           </p>
         ) : <p role="status" className="px-6 pb-2 text-xs text-muted">No {noun(0)} on this board yet.</p>)}
         <ApiKanbanBoard
-          boardName={model.boardName} columns={model.columns} fields={fields} onOpen={setOpened} now={viewQuery.dataUpdatedAt}
+          boardName={model.boardName} columns={model.columns} fields={fields} onOpen={openLead} now={viewQuery.dataUpdatedAt}
           paging={columnPaging} shown={shown?.columns} moves={moves} onLoadMore={loadMore} onReloadBoard={() => void viewQuery.refetch()}
           handoffFolded={handoffFolded} onToggleHandoff={() => setPrefs(demoBoard, { ucFolded: !handoffFolded })}
         />
@@ -357,15 +468,12 @@ export function ApiBoardPage({ kind, title }: ApiBoardPageProps) {
         </div>
         <div className="min-h-0 flex-1 pt-1">{body}</div>
       </div>
-      <Dialog open={!!opened} onOpenChange={(o) => !o && setOpened(null)}>
-        <DialogContent className="sm:max-w-sm">
-          <DialogTitle>Lead detail isn't connected yet</DialogTitle>
-          <DialogDescription>
-            {opened ? `${opened.address ?? 'No address yet'}${opened.name ? ` · ${opened.name}` : ''} (lead #${opened.number}). ` : ''}
-            Lead details will open here once they're connected to the server.
-          </DialogDescription>
-        </DialogContent>
-      </Dialog>
+      {gated && companyId && (
+        <GatedMoveDialog
+          key={`${gated.card.id}|${gated.to.id}`} companyId={companyId} gateKey={gated.gateKey} title={dialogTitle(gated.gateKey, gated.to.name)}
+          leadNumber={gated.card.number} targetName={gated.to.name} targetKey={gated.to.key ?? undefined} onCancel={closeGated} onSubmit={submitGated}
+        />
+      )}
     </PageContainer>
   )
 }

@@ -8,6 +8,8 @@
 import { boardFilterKey, type BoardQuery } from './board-query.ts'
 import { adaptBoardCards, type BoardCardModel } from './board-adapter.ts'
 import type { BoardKind, BoardListItem, BoardView } from '../types/api/board.ts'
+import type { GateHint } from '../types/api/moveForms.ts'
+import { HANDOFF_GATE, handoffGateOf, opensDialog } from './move-forms.ts'
 
 // --- demo or API ------------------------------------------------------------------------------
 
@@ -61,6 +63,8 @@ export const boardKeys = {
   /** The prefix of every board view of the company (invalidated after a stage move, D2.2). */
   views: (companyId: string) => ['board', companyId, 'view'] as const,
   view: (companyId: string, boardId: string, query: BoardQuery = {}) => ['board', companyId, 'view', boardId, boardFilterKey(query)] as const,
+  /** D2.2c: the company's move-form definitions (GET move-forms/). */
+  moveForms: (companyId: string) => ['board', companyId, 'move-forms'] as const,
 }
 
 /**
@@ -115,6 +119,21 @@ export interface BoardColumnModel {
   /** Matching cards not in the overview response (Load more pages them in; see board-pagination). */
   notLoaded: number
   nextCursor: string | null
+  /**
+   * D2.2c-1 hint: the gate of a move here from another column of this board (the only moves drag and
+   * drop makes); null when there is none, for the hand-off, or when the backend sends no hint.
+   * Informational only: the move endpoint decides.
+   */
+  moveGate: GateHint | null
+  /**
+   * D2.2c-4, the hand-off column only (null / false on stage columns): the Operations source board
+   * (where a hand-off lands, on its first stage), the server's hand-off entry gate hint, and whether
+   * a card dropped here is handed off: the hint is a supported Under Contract gate this page has a
+   * dialog for AND this board is a Sales board entering the Under Contract board (handoffGateOf).
+   */
+  sourceBoardId: string | null
+  entryGate: GateHint | null
+  acceptsHandoff: boolean
 }
 
 export interface BoardTabModel {
@@ -142,17 +161,32 @@ export interface BoardModel {
   isEmpty: boolean
 }
 
+/** A gate hint exactly as the backend shapes it ({key: string, supported: boolean}); anything else is no hint. */
+export function gateHintOf(value: unknown): GateHint | null {
+  if (!value || typeof value !== 'object') return null
+  const { key, supported } = value as Record<string, unknown>
+  return typeof key === 'string' && key !== '' && typeof supported === 'boolean' ? { key, supported } : null
+}
+
 /** A board overview as the page draws it. Order and counts are the server's; nothing is recomputed. */
 export function buildBoardModel(view: BoardView): BoardModel {
   const columns: BoardColumnModel[] = view.columns.map((c) => {
     const cards = adaptBoardCards(c.cards)
-    return { id: c.id, kind: 'stage', key: c.key, name: c.name, color: c.color, count: c.count, cards, notLoaded: Math.max(0, c.count - cards.length), nextCursor: c.next_cursor }
+    return {
+      id: c.id, kind: 'stage', key: c.key, name: c.name, color: c.color, count: c.count, cards, notLoaded: Math.max(0, c.count - cards.length), nextCursor: c.next_cursor,
+      moveGate: gateHintOf(c.move_gate), sourceBoardId: null, entryGate: null, acceptsHandoff: false,
+    }
   })
   if (view.handoff) {
     const cards = adaptBoardCards(view.handoff.cards)
+    const source = view.handoff.source_board
+    const entryGate = gateHintOf(view.handoff.entry_gate)
+    const acceptsHandoff = entryGate !== null && entryGate.key === HANDOFF_GATE && opensDialog(entryGate)
+      && !!source && handoffGateOf({ boardId: view.board.id, boardKind: view.board.kind }, { boardId: source.id, boardKey: source.key }) === HANDOFF_GATE
     columns.push({
       id: view.handoff.id, kind: 'handoff', key: null, name: view.handoff.name, color: HANDOFF_COLOR, count: view.handoff.count, cards,
-      notLoaded: Math.max(0, view.handoff.count - cards.length), nextCursor: view.handoff.next_cursor,
+      notLoaded: Math.max(0, view.handoff.count - cards.length), nextCursor: view.handoff.next_cursor, moveGate: null,
+      sourceBoardId: source?.id ?? null, entryGate, acceptsHandoff,
     })
   }
   return {
