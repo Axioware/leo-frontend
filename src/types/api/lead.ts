@@ -79,6 +79,50 @@ export interface CurrentDealType {
   label: string
 }
 
+/**
+ * D2.3b-1: PATCH leads/{lead_id}/acquisitions/ (AcquisitionsUpdateSerializer): the Acquisitions
+ * section's one Save. `expected_version` is the LEAD's; `deal_expected_version` (the Deal's) is
+ * required with any Deal field. Only sent fields change; null clears. Amounts are decimal strings.
+ * The Under contract price is `contract_price` on contract deal types and `listed_at` on the listing
+ * type (Retail Listing); sending the other one (non-null) is refused.
+ */
+export interface AcquisitionsUpdateRequest {
+  expected_version: number
+  deal_expected_version?: number
+  // Lead-owned
+  asking_price?: string | null
+  last_offer?: string | null
+  arv?: string | null
+  cash_mao?: string | null
+  /** "Rehab costs". */
+  rehab_estimate?: string | null
+  novation_mao?: string | null
+  /** Offer %, three decimals at most; never calculated. */
+  offer_pct?: string | null
+  list_price?: string | null
+  // Deal-owned
+  contract_price?: string | null
+  listed_at?: string | null
+  projected_fee?: string | null
+  /** A DealType id. */
+  deal_type?: string
+  /** "YYYY-MM-DD"; the Under contract date (the scheduled closing date is separate and untouched). */
+  under_contract_on?: string | null
+}
+
+/**
+ * D2.3b-1: PATCH leads/{lead_id}/deals/{deal_id}/ (DealUpdateSerializer): the current Deal's
+ * Dispositions figures (and type / Under contract date). `expected_version` is the DEAL's.
+ */
+export interface DealUpdateRequest {
+  expected_version: number
+  buyer_price?: string | null
+  /** The assignment fee. */
+  revenue?: string | null
+  deal_type?: string
+  under_contract_on?: string | null
+}
+
 /** D2.3b-2: the expense categories (backend apps/deals/models.py EXPENSE_CATEGORIES), in LEO's order. */
 export type ExpenseCategory =
   | 'rehab' | 'holding' | 'acquisition' | 'marketing' | 'dispo'
@@ -244,6 +288,11 @@ export interface LeadDetail {
   rehab_estimate: string | null
   novation_mao: string | null
   list_price: string | null
+  /**
+   * D2.3b-1: Offer % (a percentage of ARV, "64.000"), stored on its own and never calculated. Absent
+   * from an older backend.
+   */
+  offer_pct?: string | null
   contacts: LeadContactLink[]
   properties: LeadPropertyLink[]
   seats: ApiSeat[]

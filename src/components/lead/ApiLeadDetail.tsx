@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { format } from 'date-fns'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { PageContainer } from '@/components/page/PageContainer'
+import { DealEditing } from '@/components/lead/DealEditing'
 import { DealExpenses } from '@/components/lead/DealExpenses'
 import { LeadStageControl } from '@/components/lead/LeadStageControl'
 import { formatDecimalUsd } from '@/lib/board-view'
@@ -199,9 +200,13 @@ function dealValue(row: DealRow): string | null {
   return row.value
 }
 
+/** The Deal fields the Acquisitions section shows (and edits), so the summary above it leaves them out. */
+const IN_ACQUISITIONS = new Set<string>(['deal_type', 'contract_price', 'listed_at', 'projected_fee'])
+
 /**
  * The lead's current Deal (open, else the latest cancelled or closed one, D2.3b-1), or "No deal yet."
- * Values are the server's; unset ones show "—". D2.3b-2: its Expenses and Profit follow the figures.
+ * Values are the server's; unset ones show "—". The summary (status, dates) is followed by
+ * Acquisitions and Dispositions (D2.3b-1 editing) and the Expenses and Profit (D2.3b-2).
  */
 function DealCard({ lead, deal }: { lead: LeadDetail; deal: CurrentDeal | null }) {
   return (
@@ -210,13 +215,14 @@ function DealCard({ lead, deal }: { lead: LeadDetail; deal: CurrentDeal | null }
       {!deal ? <p className="text-xs text-muted">No deal yet.</p> : (
         <>
           <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
-            {dealRows(deal).map((row) => (
+            {dealRows(deal).filter((row) => !IN_ACQUISITIONS.has(row.field)).map((row) => (
               <div key={row.field} className="contents">
                 <dt className="text-muted">{row.label}</dt>
                 <dd data-deal-field={row.field}>{dealValue(row) ?? '—'}</dd>
               </div>
             ))}
           </dl>
+          <DealEditing lead={lead} deal={deal} />
           <DealExpenses lead={lead} deal={deal} />
         </>
       )}
