@@ -308,3 +308,41 @@ export interface LeadDetail {
   created_at: string
   updated_at: string
 }
+
+/**
+ * D2.4a-1: a lead's team note (backend apps/leads/serializers.py NoteSerializer, L1b-3). Plain text;
+ * no version (the last change wins). `author` is null for a note with no author (a system note).
+ */
+export interface NoteAuthor {
+  membership_id: string
+  name: string
+}
+
+export interface LeadNote {
+  id: string
+  body: string
+  pinned: boolean
+  author: NoteAuthor | null
+  created_at: string
+  updated_at: string
+}
+
+/** GET leads/{id}/notes/?page=N: page-number pagination, 25 per page, pinned first then newest. */
+export interface LeadNotePage {
+  count: number
+  next: string | null
+  previous: string | null
+  results: LeadNote[]
+}
+
+/** POST leads/{id}/notes/ (NoteWriteSerializer): body 1 to 10,000 characters after trimming. */
+export interface NoteCreateRequest {
+  body: string
+  pinned?: boolean
+}
+
+/** PATCH leads/{id}/notes/{note_id}/: body and / or pinned (at least one). */
+export interface NoteUpdateRequest {
+  body?: string
+  pinned?: boolean
+}

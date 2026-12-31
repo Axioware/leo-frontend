@@ -12,6 +12,8 @@ import type { CurrentDeal, LeadContactLink, LeadContactPerson, LeadContactPoint,
 export const leadKeys = {
   all: (companyId: string) => ['lead', companyId] as const,
   detail: (companyId: string, leadId: string) => ['lead', companyId, leadId] as const,
+  /** D2.4a-1: the lead's team notes (pages). A child of the detail key, but never invalidated with it (writes use exact keys). */
+  notes: (companyId: string, leadId: string) => ['lead', companyId, leadId, 'notes'] as const,
 }
 
 /** The part of a TanStack QueryClient this module uses (kept structural so it stays testable). */

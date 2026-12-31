@@ -4,6 +4,7 @@ import { Link, useLocation, useParams } from 'react-router-dom'
 import { PageContainer } from '@/components/page/PageContainer'
 import { DealEditing } from '@/components/lead/DealEditing'
 import { DealExpenses } from '@/components/lead/DealExpenses'
+import { LeadNotes } from '@/components/lead/LeadNotes'
 import { LeadStageControl } from '@/components/lead/LeadStageControl'
 import { formatDecimalUsd } from '@/lib/board-view'
 import {
@@ -187,8 +188,28 @@ function LeadView({ lead, refreshing }: { lead: LeadDetail; refreshing: boolean 
             )}
           </section>
         </div>
+
+        <ToolsSection lead={lead} />
       </div>
     </PageContainer>
+  )
+}
+
+/**
+ * D2.4a-1: Tools, below the cards. LEO keeps team notes under Tools → Team [LEO]; only Team is
+ * backed by this backend so far, so it is the one tab [PROP: the other Tools tabs come with their modules].
+ */
+function ToolsSection({ lead }: { lead: LeadDetail }) {
+  return (
+    <section aria-labelledby="lead-tools" className={card} data-testid="lead-tools">
+      <h2 id="lead-tools" className="mb-2 text-sm font-medium">Tools</h2>
+      <div role="tablist" aria-label="Tools" className="mb-3 flex gap-1 border-b border-line">
+        <button type="button" role="tab" id="lead-tools-team-tab" aria-selected="true" aria-controls="lead-tools-team" className="-mb-px border-b-2 border-brand px-3 py-2 text-xs font-medium">Team</button>
+      </div>
+      <div role="tabpanel" id="lead-tools-team" aria-labelledby="lead-tools-team-tab">
+        <LeadNotes lead={lead} />
+      </div>
+    </section>
   )
 }
 

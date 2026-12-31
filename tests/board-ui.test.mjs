@@ -134,6 +134,8 @@ async function openApp(opts = {}) {
     expenseCalls: [], onExpense: opts.onExpense ?? null,
     // D2.3b-1: PATCH leads/{id}/acquisitions/ and leads/{id}/deals/{deal}/ (`onDealEdit(call, n)` answers; none: 404).
     dealEditCalls: [], onDealEdit: opts.onDealEdit ?? null,
+    // D2.4a-1: .../leads/{id}/notes/[{note}/] (`onNotes(call, n)` answers or returns 'drop'; none: an empty first page, writes 404).
+    noteCalls: [], onNotes: opts.onNotes ?? null,
   }
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, ...(opts.timezoneId ? { timezoneId: opts.timezoneId } : {}) })
   const page = await context.newPage()
@@ -158,7 +160,7 @@ async function openApp(opts = {}) {
     }
     if (p === '/api/v1/auth/me/') return reply(200, { id: 'u1', email: 'a@example.com', first_name: 'Ava', last_name: 'Test', full_name: 'Ava Test', phone: '', email_verified: true, created_at: '2026-01-01T00:00:00Z', last_login: null })
     if (p === '/api/v1/auth/me/workspaces/') return reply(200, [{ id: CID, name: 'Test Co', slug: 'test-co', status: 'active', timezone: 'UTC' }])
-    if (p === `/api/v1/companies/${CID}/me/`) return reply(200, { company: { id: CID, name: 'Test Co', slug: 'test-co', status: 'active', timezone: 'UTC' }, membership: { id: 'm-1', access_level: 'admin', joined_at: null }, permissions: opts.permissions ?? VIEW_ONLY })
+    if (p === `/api/v1/companies/${CID}/me/`) return reply(200, { company: { id: CID, name: 'Test Co', slug: 'test-co', status: 'active', timezone: 'UTC' }, membership: opts.membership ?? { id: 'm-1', access_level: 'admin', joined_at: null }, permissions: opts.permissions ?? VIEW_ONLY })
     if (p === `/api/v1/companies/${CID}/boards/`) { state.boardListCalls += 1; return reply(200, state.boards) }
     if (p === `/api/v1/companies/${CID}/tags/`) {
       state.tagCalls += 1
@@ -208,6 +210,20 @@ async function openApp(opts = {}) {
       const answer = state.onExpense ? await state.onExpense(call, state.expenseCalls.length) : null
       if (answer === 'drop') return route.abort('connectionfailed').catch(() => {})
       return answer ? reply(answer.status, answer.body) : reply(404, { detail: 'Not found.', code: 'not_found' })
+    }
+    // D2.4a-1: team notes.
+    const notesMatch = new RegExp(`^/api/v1/companies/${CID}/leads/([^/]+)/notes/(?:([^/]+)/)?$`).exec(p)
+    if (notesMatch) {
+      const call = {
+        method: req.method(), leadId: decodeURIComponent(notesMatch[1]), noteId: notesMatch[2] ? decodeURIComponent(notesMatch[2]) : null,
+        search: url.searchParams, body: req.method() === 'POST' || req.method() === 'PATCH' ? req.postDataJSON() : null,
+      }
+      state.noteCalls.push(call)
+      const answer = state.onNotes ? await state.onNotes(call, state.noteCalls.length) : null
+      if (answer === 'drop') return route.abort('connectionfailed').catch(() => {})
+      if (answer && answer.status === 204) return route.fulfill({ status: 204, headers: cors }).catch(() => {})
+      if (answer) return reply(answer.status, answer.body)
+      return req.method() === 'GET' && !call.noteId ? reply(200, { count: 0, next: null, previous: null, results: [] }) : reply(404, { detail: 'Not found.', code: 'not_found' })
     }
     const acq = new RegExp(`^/api/v1/companies/${CID}/leads/([^/]+)/acquisitions/$`).exec(p)
     const dealEdit = new RegExp(`^/api/v1/companies/${CID}/leads/([^/]+)/deals/([^/]+)/$`).exec(p)
@@ -3416,4 +3432,476 @@ test('D2.3b-1 cancelled and closed deals stay editable (the type too); a member 
   await until(async () => (await expenseRows(both.page)).length === 1, 'expense added beside the editing sections')
   assert.equal(both.state.dealEditCalls.length, 0)
   await both.context.close()
+})
+
+// --- D2.4a-1: Team notes (Tools → Team) on the API Lead Detail page ----------------------------------
+
+const N_AUTHOR = { membership_id: 'm-1', name: 'Ava Test' }
+const N_OTHER = { membership_id: 'm-2', name: 'Ben Other' }
+const mkNote = (id, created, over = {}) => ({ id, body: `Note ${id}`, pinned: false, author: N_AUTHOR, created_at: created, updated_at: created, ...over })
+
+/**
+ * A small notes backend: pinned first then newest (as the real one), `pageSize` per page with
+ * absolute `next` links, DRF's code-less 404 past the end; writes follow the real permission rules
+ * for `me` / `admin` (the text and delete need the author or an Admin).
+ */
+function notesBackend(initial, { pageSize = 25, me = 'm-1', admin = true, nextOrigin = API } = {}) {
+  const store = { notes: initial.map((n) => ({ ...n })), seq: 0 }
+  const ordered = () => [...store.notes].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+  store.handler = async (call) => {
+    const path = `/api/v1/companies/${CID}/leads/${call.leadId}/notes/`
+    if (call.method === 'GET') {
+      const n = Number(call.search.get('page') ?? '1')
+      const all = ordered()
+      const start = (n - 1) * pageSize
+      if (n > 1 && start >= all.length) return { status: 404, body: { detail: 'Invalid page.' } }
+      const next = start + pageSize < all.length ? `${nextOrigin}${path}?page=${n + 1}` : null
+      return { status: 200, body: { count: all.length, next, previous: null, results: all.slice(start, start + pageSize) } }
+    }
+    if (call.method === 'POST') {
+      store.seq += 1
+      const created = `2026-12-31T1${store.seq}:00:00Z`
+      const note = mkNote(`new-${store.seq}`, created, { body: call.body.body, pinned: call.body.pinned ?? false, author: { membership_id: me, name: 'Ava Test' } })
+      store.notes.push(note)
+      return { status: 201, body: note }
+    }
+    const note = store.notes.find((x) => x.id === call.noteId)
+    if (!note) return { status: 404, body: { detail: 'No such note.', code: 'note_not_found' } }
+    const mayRewrite = admin || (note.author && note.author.membership_id === me)
+    if (call.method === 'PATCH') {
+      if ('body' in call.body && !mayRewrite) return { status: 403, body: { detail: 'Only the note\'s author or an Admin can change its text.', code: 'not_note_author' } }
+      Object.assign(note, call.body, { updated_at: '2026-12-31T23:00:00Z' })
+      return { status: 200, body: note }
+    }
+    if (!mayRewrite) return { status: 403, body: { detail: 'Only the note\'s author or an Admin can delete it.', code: 'not_note_author' } }
+    store.notes = store.notes.filter((x) => x.id !== note.id)
+    return { status: 204 }
+  }
+  return store
+}
+
+/** The lead page with `backend` answering notes (none: the default empty page). */
+async function notesApp(backend, extra = {}) {
+  const lead = eLead(xDeal())
+  const app = await openApp({
+    permissions: EDITOR, boards: PICKER_BOARDS, moveForms: handoffForms(), onLead: async () => ({ status: 200, body: lead }),
+    ...(backend ? { onNotes: backend.handler } : {}), ...extra,
+  })
+  await signInTo(app.page, '/leads/L1')
+  await leadPage(app.page).waitFor()
+  await app.page.getByTestId('lead-notes').waitFor()
+  return app
+}
+const notesBox = (page) => page.getByTestId('lead-notes')
+const noteEl = (page, id) => notesBox(page).locator(`[data-note-id="${id}"]`)
+const listIds = (page, testId) => notesBox(page).getByTestId(testId).locator('[data-note-id]').evaluateAll((els) => els.map((e) => e.dataset.noteId)).catch(() => [])
+const composer = (page) => notesBox(page).getByTestId('note-composer')
+const noteGets = (state) => state.noteCalls.filter((c) => c.method === 'GET')
+
+test('D2.4a-1 Team notes: Tools → Team; empty state; populated: pinned strip only, newest first, author / System, time, line breaks', async () => {
+  const empty = await notesApp(null)
+  assert.equal(await empty.page.getByRole('tab', { name: 'Team' }).getAttribute('aria-selected'), 'true')
+  await until(async () => (await notesBox(empty.page).getByTestId('notes-empty').count()) === 1, 'empty')
+  assert.equal(await notesBox(empty.page).getByTestId('notes-empty').innerText(), 'No notes yet.')
+  assert.deepEqual(empty.state.unexpected, [])
+  await empty.context.close()
+
+  const backend = notesBackend([
+    mkNote('old', '2026-12-01T10:00:00Z'),
+    mkNote('pin-old', '2026-12-02T10:00:00Z', { pinned: true }),
+    mkNote('new', '2026-12-20T15:30:00Z', { body: 'Seller wants 30 days.\nCall Tuesday.', author: N_OTHER }),
+    mkNote('sys', '2026-12-10T08:00:00Z', { author: null, body: 'Imported from the list.' }),
+    mkNote('pin-new', '2026-12-25T10:00:00Z', { pinned: true }),
+  ])
+  const { context, page, state, errors } = await notesApp(backend)
+  await until(async () => (await listIds(page, 'notes-list')).length === 3, 'list')
+  assert.deepEqual(await listIds(page, 'pinned-notes'), ['pin-new', 'pin-old'], 'pinned strip, newest first')
+  assert.deepEqual(await listIds(page, 'notes-list'), ['new', 'sys', 'old'], 'the list, newest first, no pinned note repeated')
+  assert.equal(await noteEl(page, 'new').getByTestId('note-author').innerText(), 'Ben Other')
+  assert.match(await noteEl(page, 'new').getByTestId('note-time').innerText(), /Dec 20, 2026, \d{1,2}:\d{2} (AM|PM)/)
+  assert.equal(await noteEl(page, 'sys').getByTestId('note-author').innerText(), 'System')
+  assert.equal(await noteEl(page, 'new').getByTestId('note-body').innerText(), 'Seller wants 30 days.\nCall Tuesday.')
+  assert.equal(await notesBox(page).getByText(/edited/i).count(), 0, 'no edited marker')
+  assert.deepEqual(noteGets(state).map((c) => c.search.toString()), [''], 'one read, first page')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.4a-1 add: a blank note cannot be sent; Add note posts the trimmed text once, re-reads the notes, never the lead', async () => {
+  const backend = notesBackend([mkNote('a', '2026-12-01T10:00:00Z')])
+  const { context, page, state, errors } = await notesApp(backend)
+  await noteEl(page, 'a').waitFor()
+  const addButton = composer(page).getByRole('button', { name: 'Add note' })
+  assert.equal(await addButton.isDisabled(), true)
+  await composer(page).getByLabel('New note').fill('   ')
+  assert.equal(await addButton.isDisabled(), true, 'whitespace only')
+  const leadReads = state.leadCalls.length
+  const version = await leadVersion(page)
+  await composer(page).getByLabel('New note').fill('  Offer sent at 150k \n')
+  await addButton.click()
+  await until(async () => (await noteEl(page, 'new-1').count()) === 1, 'added note shown')
+  assert.deepEqual(state.noteCalls.filter((c) => c.method === 'POST').map((c) => c.body), [{ body: 'Offer sent at 150k' }])
+  assert.equal(noteGets(state).length, 2, 'read again after the write')
+  assert.equal(await composer(page).getByLabel('New note').inputValue(), '', 'the composer is cleared after success')
+  assert.match(await toastText(page), /Note added\./)
+  assert.equal(state.leadCalls.length, leadReads, 'the lead detail is not read again')
+  assert.equal(await leadVersion(page), version, 'nor its version changed')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.4a-1 edit: one editor at a time; unchanged text sends nothing; Save sends PATCH {body}; Cancel discards', async () => {
+  const backend = notesBackend([mkNote('a', '2026-12-02T10:00:00Z'), mkNote('b', '2026-12-01T10:00:00Z')])
+  const { context, page, state } = await notesApp(backend)
+  await noteEl(page, 'a').waitFor()
+  await noteEl(page, 'a').getByRole('button', { name: 'Edit' }).click()
+  assert.equal(await noteEl(page, 'b').getByRole('button', { name: 'Edit' }).isDisabled(), true, 'one editor at a time')
+  await noteEl(page, 'a').getByRole('button', { name: 'Save' }).click()
+  await until(async () => (await noteEl(page, 'a').getByTestId('note-editor').count()) === 0, 'closed')
+  assert.equal(state.noteCalls.filter((c) => c.method === 'PATCH').length, 0, 'unchanged: nothing sent')
+  await noteEl(page, 'a').getByRole('button', { name: 'Edit' }).click()
+  await noteEl(page, 'a').getByLabel('Note text').fill('Discarded')
+  await noteEl(page, 'a').getByRole('button', { name: 'Cancel' }).click()
+  assert.equal(await noteEl(page, 'a').getByTestId('note-body').innerText(), 'Note a')
+  await noteEl(page, 'a').getByRole('button', { name: 'Edit' }).click()
+  await noteEl(page, 'a').getByLabel('Note text').fill('')
+  await noteEl(page, 'a').getByRole('button', { name: 'Save' }).click()
+  assert.equal(await noteEl(page, 'a').locator('[data-error-for="note-edit"]').innerText(), 'Write a note first.')
+  await noteEl(page, 'a').getByLabel('Note text').fill(' Seller countered at 160k ')
+  await noteEl(page, 'a').getByRole('button', { name: 'Save' }).click()
+  await until(async () => (await noteEl(page, 'a').getByTestId('note-body').innerText().catch(() => '')) === 'Seller countered at 160k', 'saved text shown')
+  assert.deepEqual(state.noteCalls.filter((c) => c.method === 'PATCH').map((c) => [c.noteId, c.body]), [['a', { body: 'Seller countered at 160k' }]])
+  await context.close()
+})
+
+test('D2.4a-1 pin / unpin: PATCH {pinned}; the note moves to the strip and back, never shown twice', async () => {
+  const backend = notesBackend([mkNote('a', '2026-12-02T10:00:00Z'), mkNote('b', '2026-12-01T10:00:00Z')])
+  const { context, page, state } = await notesApp(backend)
+  await noteEl(page, 'b').waitFor()
+  await noteEl(page, 'b').getByRole('button', { name: 'Pin' }).click()
+  await until(async () => (await listIds(page, 'pinned-notes')).join() === 'b', 'pinned')
+  assert.deepEqual(await listIds(page, 'notes-list'), ['a'])
+  assert.equal(await notesBox(page).locator('[data-note-id="b"]').count(), 1, 'shown once')
+  await noteEl(page, 'b').getByRole('button', { name: 'Unpin' }).click()
+  await until(async () => (await notesBox(page).getByTestId('pinned-notes').count()) === 0, 'strip gone')
+  assert.deepEqual(await listIds(page, 'notes-list'), ['a', 'b'])
+  assert.deepEqual(state.noteCalls.filter((c) => c.method === 'PATCH').map((c) => c.body), [{ pinned: true }, { pinned: false }])
+  await context.close()
+})
+
+test('D2.4a-1 delete: Cancel in the confirmation sends nothing; Delete sends DELETE once and the note goes', async () => {
+  const backend = notesBackend([mkNote('a', '2026-12-02T10:00:00Z'), mkNote('b', '2026-12-01T10:00:00Z')])
+  const { context, page, state, errors } = await notesApp(backend)
+  await noteEl(page, 'a').waitFor()
+  await noteEl(page, 'a').getByRole('button', { name: 'Delete' }).click()
+  const dialog = page.getByRole('dialog')
+  assert.match(await dialog.innerText(), /Delete note\?/)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await until(async () => (await page.getByRole('dialog').count()) === 0, 'dialog closed')
+  assert.equal(state.noteCalls.filter((c) => c.method === 'DELETE').length, 0, 'cancelled: no request')
+  await noteEl(page, 'a').getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+  await until(async () => (await noteEl(page, 'a').count()) === 0, 'removed')
+  assert.deepEqual(state.noteCalls.filter((c) => c.method === 'DELETE').map((c) => c.noteId), ['a'])
+  assert.match(await toastText(page), /Note deleted\./)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.4a-1 permissions: read only sees notes without controls; a member edits / deletes only their own; an Admin any; the server\'s refusal is shown', async () => {
+  const seed = () => [mkNote('mine', '2026-12-03T10:00:00Z'), mkNote('theirs', '2026-12-02T10:00:00Z', { author: N_OTHER }), mkNote('sys', '2026-12-01T10:00:00Z', { author: null })]
+  const reader = await notesApp(notesBackend(seed()), { permissions: VIEW_ONLY, membership: { id: 'm-1', access_level: 'user', joined_at: null } })
+  await noteEl(reader.page, 'mine').waitFor()
+  assert.equal(await composer(reader.page).count(), 0, 'no composer')
+  assert.equal(await notesBox(reader.page).getByRole('button').count(), 0, 'no Pin, Edit or Delete')
+  await reader.context.close()
+
+  const member = await notesApp(notesBackend(seed(), { admin: false }), { membership: { id: 'm-1', access_level: 'user', joined_at: null } })
+  await noteEl(member.page, 'mine').waitFor()
+  const buttons = async (id) => noteEl(member.page, id).getByRole('button').allInnerTexts()
+  assert.deepEqual(await buttons('mine'), ['Pin', 'Edit', 'Delete'])
+  assert.deepEqual(await buttons('theirs'), ['Pin'], 'another member\'s note: pin only')
+  assert.deepEqual(await buttons('sys'), ['Pin'], 'a system note: pin only')
+  await member.context.close()
+
+  const admin = await notesApp(notesBackend(seed()), { membership: { id: 'm-9', access_level: 'admin', joined_at: null } })
+  await noteEl(admin.page, 'theirs').waitFor()
+  for (const id of ['mine', 'theirs', 'sys']) assert.deepEqual(await noteEl(admin.page, id).getByRole('button').allInnerTexts(), ['Pin', 'Edit', 'Delete'], id)
+  await admin.context.close()
+
+  // The UI offered Edit (an Admin), but the server refuses (demoted meanwhile): reported, the text kept.
+  const refusing = notesBackend(seed(), { admin: false, me: 'm-9' })
+  const stale = await notesApp(refusing, { membership: { id: 'm-9', access_level: 'admin', joined_at: null } })
+  await noteEl(stale.page, 'theirs').getByRole('button', { name: 'Edit' }).click()
+  await noteEl(stale.page, 'theirs').getByLabel('Note text').fill('Changed by a former Admin')
+  await noteEl(stale.page, 'theirs').getByRole('button', { name: 'Save' }).click()
+  await until(async () => /Only the note’s author or an Admin/.test(await notesBox(stale.page).getByTestId('notes-error-message').innerText().catch(() => '')), 'refusal shown')
+  assert.equal(await noteEl(stale.page, 'theirs').getByLabel('Note text').inputValue(), 'Changed by a former Admin', 'the text is kept')
+  await stale.context.close()
+})
+
+test('D2.4a-1 a failed add keeps the draft (network failure, then a server field error); trying again sends it', async () => {
+  const backend = notesBackend([])
+  let posts = 0
+  const onNotes = async (call, n) => {
+    if (call.method === 'POST') {
+      posts += 1
+      if (posts === 1) return 'drop'
+      if (posts === 2) return { status: 400, body: { detail: 'Some fields are not valid.', code: 'invalid_request', fields: { body: ['This field may not be blank.'] } } }
+    }
+    return backend.handler(call, n)
+  }
+  const { context, page, state } = await notesApp(null, { onNotes })
+  await notesBox(page).getByTestId('notes-empty').waitFor()
+  await composer(page).getByLabel('New note').fill('Keep me')
+  await composer(page).getByRole('button', { name: 'Add note' }).click()
+  await until(async () => /reach the server/.test(await notesBox(page).getByTestId('notes-error-message').innerText().catch(() => '')), 'network failure reported')
+  assert.equal(await composer(page).getByLabel('New note').inputValue(), 'Keep me', 'the draft is kept')
+  await composer(page).getByRole('button', { name: 'Add note' }).click()
+  await until(async () => (await composer(page).locator('[data-error-for="note-new"]').count()) === 1, 'field error')
+  assert.equal(await composer(page).locator('[data-error-for="note-new"]').innerText(), 'This field may not be blank.')
+  assert.equal(await composer(page).getByLabel('New note').inputValue(), 'Keep me')
+  await composer(page).getByRole('button', { name: 'Add note' }).click()
+  await until(async () => (await notesBox(page).locator('[data-note-id="new-1"]').count()) === 1, 'sent on the third try')
+  assert.equal(state.noteCalls.filter((c) => c.method === 'POST').length, 3, 'each attempt sent once, none retried automatically')
+  await context.close()
+})
+
+test('D2.4a-1 pagination: Load more follows next, merges without duplicates; a page past the end reloads page one; a failed read can be retried', async () => {
+  const notes = Array.from({ length: 5 }, (_, i) => mkNote(`n${i + 1}`, `2026-12-0${i + 1}T10:00:00Z`))
+  const backend = notesBackend(notes, { pageSize: 2 })
+  let gets = 0
+  const onNotes = async (call, n) => {
+    if (call.method === 'GET') { gets += 1; if (gets <= 2) return { status: 500, body: { detail: 'Server error.' } } } // a 5xx read is retried once by itself
+    return backend.handler(call, n)
+  }
+  const { context, page, state } = await notesApp(null, { onNotes })
+  await until(async () => (await notesBox(page).getByTestId('notes-error').count()) === 1, 'first read failed')
+  await notesBox(page).getByRole('button', { name: 'Load the notes again' }).click()
+  await until(async () => (await listIds(page, 'notes-list')).length === 2, 'page one')
+  assert.deepEqual(await listIds(page, 'notes-list'), ['n5', 'n4'])
+  // A new note arrives on the server: page 2 now starts with n4 again (shifted); it is shown once.
+  backend.notes.push(mkNote('n6', '2026-12-09T10:00:00Z'))
+  await notesBox(page).getByRole('button', { name: 'Load more notes' }).click()
+  await until(async () => (await listIds(page, 'notes-list')).length === 3, 'page two merged')
+  assert.deepEqual(await listIds(page, 'notes-list'), ['n5', 'n4', 'n3'], 'n4 not repeated')
+  assert.equal(noteGets(state).at(-1).search.get('page'), '2', 'followed the server\'s next link')
+  // Notes deleted on the server: page 3 is now past the end -> read again from page one.
+  backend.notes = backend.notes.filter((x) => ['n6', 'n5'].includes(x.id))
+  await notesBox(page).getByRole('button', { name: 'Load more notes' }).click()
+  await until(async () => (await listIds(page, 'notes-list')).join() === 'n6,n5', 'reloaded from page one')
+  const pages = noteGets(state).map((c) => c.search.get('page'))
+  assert.deepEqual(pages.slice(-2), ['3', null], 'the invalid page, then page one again')
+  assert.equal(await notesBox(page).getByRole('button', { name: 'Load more notes' }).count(), 0, 'nothing more to load')
+  await context.close()
+})
+
+// --- D2.4a-1 hardening (review F1–F3, L1–L5) ---------------------------------------------------------
+
+const noteGate = () => { let open; const shut = new Promise((r) => { open = r }); return { shut, open } }
+const nap = (ms) => new Promise((r) => setTimeout(r, ms))
+const fiveNotes = () => Array.from({ length: 5 }, (_, i) => mkNote(`n${i + 1}`, `2026-12-0${i + 1}T10:00:00Z`))
+
+test('D2.4a-1 F1: a code-less 404 on page one is an ordinary error (no automatic reload, no loop); Try again reads it again', async () => {
+  const backend = notesBackend([mkNote('a', '2026-12-01T10:00:00Z')])
+  let gets = 0
+  const onNotes = async (call, n) => {
+    if (call.method === 'GET') { gets += 1; if (gets === 1) return { status: 404, body: { detail: 'Invalid page.' } } }
+    return backend.handler(call, n)
+  }
+  const { context, page, state } = await notesApp(null, { onNotes })
+  await until(async () => (await notesBox(page).getByTestId('notes-error').count()) === 1, 'error state')
+  assert.match(await notesBox(page).getByTestId('notes-error').innerText(), /couldn't be loaded/)
+  await nap(800)
+  assert.equal(noteGets(state).length, 1, 'no automatic reset or refetch of page one')
+  await notesBox(page).getByRole('button', { name: 'Load the notes again' }).click()
+  await noteEl(page, 'a').waitFor()
+  assert.equal(noteGets(state).length, 2)
+  await context.close()
+})
+
+test('D2.4a-1 F1: a later page past the end keeps page one on screen and reads it again exactly once', async () => {
+  const backend = notesBackend(fiveNotes(), { pageSize: 2 })
+  const { context, page, state } = await notesApp(backend)
+  await until(async () => (await listIds(page, 'notes-list')).length === 2, 'page one')
+  backend.notes = backend.notes.filter((x) => x.id === 'n5' || x.id === 'n4') // page 2 is now past the end
+  await notesBox(page).getByRole('button', { name: 'Load more notes' }).click()
+  await until(async () => noteGets(state).length >= 3, 'page one read again')
+  await nap(600)
+  assert.deepEqual(noteGets(state).map((c) => c.search.get('page')), [null, '2', null], 'one reset, no loop')
+  assert.deepEqual(await listIds(page, 'notes-list'), ['n5', 'n4'], 'page one stayed and is current')
+  assert.equal(await notesBox(page).getByRole('button', { name: 'Load more notes' }).count(), 0)
+  await context.close()
+})
+
+test('D2.4a-1 F2: a next link on another origin (a proxy) is followed on the configured backend by page number; a bad link or a failed later page keeps page one', async () => {
+  const proxied = notesBackend(fiveNotes(), { pageSize: 2, nextOrigin: 'http://127.0.0.1:8765' })
+  const a = await notesApp(proxied)
+  await until(async () => (await listIds(a.page, 'notes-list')).length === 2, 'page one')
+  await notesBox(a.page).getByRole('button', { name: 'Load more notes' }).click()
+  await until(async () => (await listIds(a.page, 'notes-list')).length === 4, 'page two')
+  assert.equal(noteGets(a.state).at(-1).search.get('page'), '2', 'sent to the configured API (the only origin the fake answers)')
+  assert.deepEqual(a.state.unexpected, [])
+  await a.context.close()
+
+  const otherLead = notesBackend(fiveNotes(), { pageSize: 2 })
+  const onNotes = async (call, n) => {
+    const answer = await otherLead.handler(call, n)
+    if (call.method === 'GET' && answer.body.next) answer.body.next = `${API}/api/v1/companies/${CID}/leads/L2/notes/?page=2`
+    return answer
+  }
+  const b = await notesApp(null, { onNotes })
+  await until(async () => (await listIds(b.page, 'notes-list')).length === 2, 'page one shown')
+  assert.match(await notesBox(b.page).getByTestId('notes-more-error').innerText(), /unexpected next page link/)
+  assert.equal(await notesBox(b.page).getByRole('button', { name: 'Load more notes' }).count(), 0, 'nothing to follow')
+  await b.context.close()
+
+  const failing = notesBackend(fiveNotes(), { pageSize: 2 })
+  const c = await notesApp(null, { onNotes: async (call, n) => (call.method === 'GET' && call.search.get('page') === '2' ? { status: 500, body: { detail: 'Server error.' } } : failing.handler(call, n)) })
+  await until(async () => (await listIds(c.page, 'notes-list')).length === 2, 'page one')
+  await notesBox(c.page).getByRole('button', { name: 'Load more notes' }).click()
+  await until(async () => (await notesBox(c.page).getByTestId('notes-more-error').count()) === 1, 'later page failed')
+  assert.deepEqual(await listIds(c.page, 'notes-list'), ['n5', 'n4'], 'page one stays visible')
+  await c.context.close()
+})
+
+test('D2.4a-1 F3: Load more is disabled while the refresh after a write runs; no next page is asked for meanwhile; the refreshed notes show', async () => {
+  const backend = notesBackend(fiveNotes(), { pageSize: 2 })
+  let hold = null
+  const onNotes = async (call, n) => {
+    if (call.method === 'GET' && hold) { const h = hold; hold = null; await h.shut }
+    return backend.handler(call, n)
+  }
+  const { context, page, state } = await notesApp(null, { onNotes })
+  await until(async () => (await listIds(page, 'notes-list')).length === 2, 'page one')
+  await notesBox(page).getByRole('button', { name: 'Load more notes' }).click()
+  await until(async () => (await listIds(page, 'notes-list')).length === 4, 'two pages')
+  const held = noteGate()
+  hold = held
+  await noteEl(page, 'n2').getByRole('button', { name: /^Pin/ }).click()
+  await until(async () => state.noteCalls.filter((c) => c.method === 'GET').length === 3, 'the refresh is in flight (held)')
+  const loadMore = notesBox(page).getByRole('button', { name: 'Load more notes' })
+  assert.equal(await loadMore.isDisabled(), true, 'disabled during the refresh')
+  await loadMore.click({ force: true })
+  await nap(300)
+  assert.equal(noteGets(state).filter((c) => c.search.get('page') === '3').length, 0, 'no next page asked for during the refresh')
+  held.open()
+  await until(async () => (await listIds(page, 'pinned-notes')).join() === 'n2', 'refreshed: n2 pinned')
+  assert.deepEqual(await listIds(page, 'notes-list'), ['n5', 'n4', 'n3'], 'the refreshed pages, no duplicates')
+  await context.close()
+})
+
+test('D2.4a-1 L1: a double submit sends exactly one POST', async () => {
+  const backend = notesBackend([])
+  const held = noteGate()
+  const onNotes = async (call, n) => { if (call.method === 'POST') await held.shut; return backend.handler(call, n) }
+  const { context, page, state } = await notesApp(null, { onNotes })
+  await notesBox(page).getByTestId('notes-empty').waitFor()
+  await composer(page).getByLabel('New note').fill('Only once')
+  await composer(page).evaluate((form) => { form.requestSubmit(); form.requestSubmit(); form.requestSubmit() })
+  await nap(300)
+  held.open()
+  await until(async () => (await notesBox(page).locator('[data-note-id="new-1"]').count()) === 1, 'added')
+  await nap(200)
+  assert.equal(state.noteCalls.filter((c) => c.method === 'POST').length, 1)
+  await context.close()
+})
+
+test('D2.4a-1 L2 + keyboard: controls name their note; the confirmation names it too; Escape cancels and Enter confirms', async () => {
+  const backend = notesBackend([mkNote('a', '2026-12-20T15:30:00Z', { author: N_OTHER }), mkNote('s', '2026-12-10T08:00:00Z', { author: null, pinned: true })])
+  const { context, page, state } = await notesApp(backend)
+  await noteEl(page, 'a').waitFor()
+  const names = await noteEl(page, 'a').getByRole('button').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
+  assert.equal(names.length, 3)
+  assert.match(names[0], /^Pin note by Ben Other, Dec 20, 2026, \d{1,2}:\d{2} (AM|PM)$/)
+  assert.match(names[1], /^Edit note by Ben Other, Dec 20, 2026/)
+  assert.match(names[2], /^Delete note by Ben Other, Dec 20, 2026/)
+  assert.match(await noteEl(page, 's').getByRole('button', { name: /^Unpin note by System/ }).getAttribute('aria-label'), /^Unpin note by System, Dec 10, 2026/)
+
+  const del = noteEl(page, 'a').getByRole('button', { name: /^Delete note by Ben Other/ })
+  await del.focus()
+  await page.keyboard.press('Enter')
+  const dialog = page.getByRole('dialog')
+  await dialog.waitFor()
+  const text = await dialog.innerText()
+  assert.match(text, /The note by Ben Other, Dec 20, 2026, .* will be removed from the lead\./)
+  assert.doesNotMatch(text, /Note a/, 'the note\'s text is not repeated')
+  await page.keyboard.press('Escape')
+  await until(async () => (await page.getByRole('dialog').count()) === 0, 'Escape closed it')
+  assert.equal(state.noteCalls.filter((c) => c.method === 'DELETE').length, 0, 'Escape: nothing sent')
+  await del.focus()
+  await page.keyboard.press('Enter')
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).focus()
+  await page.keyboard.press('Enter')
+  await until(async () => (await noteEl(page, 'a').count()) === 0, 'Enter confirmed')
+  assert.deepEqual(state.noteCalls.filter((c) => c.method === 'DELETE').map((c) => c.noteId), ['a'])
+
+  await noteEl(page, 's').getByRole('button', { name: /^Unpin/ }).focus()
+  await page.keyboard.press('Space')
+  await until(async () => state.noteCalls.some((c) => c.method === 'PATCH'), 'unpinned from the keyboard')
+  assert.deepEqual(state.noteCalls.filter((c) => c.method === 'PATCH').map((c) => [c.noteId, c.body]), [['s', { pinned: false }]])
+  await context.close()
+})
+
+test('D2.4a-1 L3 + L4: errors are tied to their field (aria-describedby), announced once (no toast); long pasted text is kept whole and refused', async () => {
+  const backend = notesBackend([mkNote('a', '2026-12-01T10:00:00Z')])
+  const onNotes = async (call, n) => (call.method === 'PATCH' ? { status: 400, body: { detail: 'Some fields are not valid.', code: 'invalid_request', fields: { body: ['Too long for the server.'] } } } : backend.handler(call, n))
+  const { context, page, state } = await notesApp(null, { onNotes })
+  await noteEl(page, 'a').waitFor()
+  const box = composer(page).getByLabel('New note')
+  const long = 'x'.repeat(11_500)
+  await box.fill(long)
+  assert.equal((await box.inputValue()).length, 11_500, 'nothing cut off')
+  assert.match(await composer(page).getByTestId('note-count').innerText(), /11,500 \/ 10,000/)
+  await composer(page).getByRole('button', { name: 'Add note' }).click()
+  const error = composer(page).locator('[data-error-for="note-new"]')
+  assert.match(await error.innerText(), /at most 10,000 characters/)
+  assert.equal(await box.getAttribute('aria-invalid'), 'true')
+  assert.equal(await box.getAttribute('aria-describedby'), await error.getAttribute('id'))
+  assert.equal(state.noteCalls.filter((c) => c.method === 'POST').length, 0, 'nothing sent')
+  assert.equal((await box.inputValue()).length, 11_500, 'still all there')
+
+  await noteEl(page, 'a').getByRole('button', { name: /^Edit/ }).click()
+  await noteEl(page, 'a').getByLabel('Note text').fill('Changed')
+  await noteEl(page, 'a').getByRole('button', { name: 'Save' }).click()
+  const editError = noteEl(page, 'a').locator('[data-error-for="note-edit"]')
+  await editError.waitFor()
+  assert.equal(await editError.innerText(), 'Too long for the server.')
+  assert.equal(await noteEl(page, 'a').getByLabel('Note text').getAttribute('aria-describedby'), await editError.getAttribute('id'))
+  assert.equal(await notesBox(page).getByTestId('notes-error-message').count(), 0, 'a field error is shown beside the field only')
+  assert.doesNotMatch(await toastText(page).catch(() => ''), /Too long/, 'and not again as a toast')
+  await context.close()
+})
+
+test('D2.4a-1 L5: editing a note deleted meanwhile keeps the unsaved text to copy or reuse; the list is refreshed; nothing retried', async () => {
+  const backend = notesBackend([mkNote('a', '2026-12-02T10:00:00Z'), mkNote('b', '2026-12-01T10:00:00Z')])
+  const { context, page, state } = await notesApp(backend)
+  await noteEl(page, 'a').waitFor()
+  await noteEl(page, 'a').getByRole('button', { name: /^Edit/ }).click()
+  await noteEl(page, 'a').getByLabel('Note text').fill('My careful rewrite')
+  backend.notes = backend.notes.filter((x) => x.id !== 'a') // someone deletes it meanwhile
+  await noteEl(page, 'a').getByRole('button', { name: 'Save' }).click()
+  const orphan = notesBox(page).getByTestId('note-orphan')
+  await orphan.waitFor()
+  assert.match(await orphan.innerText(), /This note was deleted, so your changes weren't saved/)
+  assert.equal(await orphan.getByLabel('Unsaved note text').inputValue(), 'My careful rewrite')
+  await until(async () => (await noteEl(page, 'a').count()) === 0, 'the deleted note left the list')
+  assert.match(await notesBox(page).getByTestId('notes-error-message').innerText(), /no longer exists/)
+  assert.equal(state.noteCalls.filter((c) => c.method === 'PATCH').length, 1, 'not retried')
+  await orphan.getByRole('button', { name: 'Use as a new note' }).click()
+  assert.equal(await composer(page).getByLabel('New note').inputValue(), 'My careful rewrite')
+  assert.equal(await notesBox(page).getByTestId('note-orphan').count(), 0)
+  await context.close()
+})
+
+test('D2.4a-1 lead_not_found on a write is reported and the draft is kept', async () => {
+  const backend = notesBackend([])
+  const onNotes = async (call, n) => (call.method === 'POST' ? { status: 404, body: { detail: 'No such lead.', code: 'lead_not_found' } } : backend.handler(call, n))
+  const { context, page } = await notesApp(null, { onNotes })
+  await notesBox(page).getByTestId('notes-empty').waitFor()
+  await composer(page).getByLabel('New note').fill('Still here')
+  await composer(page).getByRole('button', { name: 'Add note' }).click()
+  await until(async () => /no longer exists or isn’t available/.test(await notesBox(page).getByTestId('notes-error-message').innerText().catch(() => '')), 'reported')
+  assert.equal(await composer(page).getByLabel('New note').inputValue(), 'Still here')
+  await context.close()
 })
