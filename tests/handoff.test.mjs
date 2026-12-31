@@ -458,13 +458,21 @@ test('Retail Listing shows Listed at and Listing agreement sent on instead of th
   ])
 })
 
-test('no current Deal: null, absent (an older backend), cancelled, closed or malformed are never shown as open', () => {
+test('no current Deal: null, absent (an older backend), an unknown status or malformed are never shown', () => {
   assert.equal(currentDealOf({ current_deal: null }), null)
   assert.equal(currentDealOf({}), null)
-  assert.equal(currentDealOf({ current_deal: { ...DEAL, status: 'cancelled' } }), null)
-  assert.equal(currentDealOf({ current_deal: { ...DEAL, status: 'closed' } }), null)
+  assert.equal(currentDealOf({ current_deal: { ...DEAL, status: 'archived' } }), null)
   assert.equal(currentDealOf({ current_deal: { status: 'open' } }), null)
   assert.equal(currentDealOf({ current_deal: 'open' }), null)
+})
+
+test('D2.3b-1: a cancelled or closed Deal stays the current Deal (the backend sends the latest when none is open)', () => {
+  const cancelled = { ...DEAL, status: 'cancelled' }
+  const closed = { ...DEAL, status: 'closed' }
+  assert.equal(currentDealOf({ current_deal: cancelled }), cancelled)
+  assert.equal(currentDealOf({ current_deal: closed }), closed)
+  assert.equal(rowsOf(cancelled)[1][1], 'Cancelled')
+  assert.equal(rowsOf(closed)[1][1], 'Closed')
 })
 
 test('calendar dates are read as written (no time-zone shift); malformed money is not shown', () => {

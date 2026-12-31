@@ -79,11 +79,59 @@ export interface CurrentDealType {
   label: string
 }
 
+/** D2.3b-2: the expense categories (backend apps/deals/models.py EXPENSE_CATEGORIES), in LEO's order. */
+export type ExpenseCategory =
+  | 'rehab' | 'holding' | 'acquisition' | 'marketing' | 'dispo'
+  | 'closing_costs' | 'commission' | 'buyer_credit' | 'seller_credit' | 'other'
+
+/** One expense of a Deal (ExpenseSerializer, D2.3b-2). `amount` is a decimal string ("2400.00"). */
+export interface DealExpense {
+  id: string
+  category: ExpenseCategory
+  category_label: string
+  amount: string
+  /** "" when there is no note. */
+  note: string
+  /** Send as `expected_version` to edit or delete this expense (each expense has its own version). */
+  version: number
+  created_at: string
+  updated_at: string
+}
+
 /**
- * The lead's open Deal (CurrentDealSerializer, D2.2c-3 H1), or null. The backend sends only the
- * OPEN deal here: cancelled and closed deals are history, never current. Money fields are decimal
- * strings ("185000.00") or null; dates "YYYY-MM-DD" or null; `opened_at` an ISO timestamp.
- * `projected_fee` is the projected fee, not revenue.
+ * POST .../deals/{deal_id}/expenses/ (ExpenseCreateSerializer). `category` defaults to rehab on the
+ * server; `amount` is required (0 or more, two decimals). No percentage is ever sent: the Closing
+ * costs / Commission helpers only calculate the amount.
+ */
+export interface ExpenseCreateRequest {
+  category: ExpenseCategory
+  amount: string
+  note?: string
+}
+
+/** PATCH .../expenses/{expense_id}/ (ExpenseUpdateSerializer): the expense's version plus the changed fields. */
+export interface ExpenseUpdateRequest {
+  expected_version: number
+  category?: ExpenseCategory
+  amount?: string
+  note?: string
+}
+
+/** GET .../deals/{deal_id}/expenses/ (ExpenseListSerializer): any of the lead's Deals. */
+export interface DealExpenseList {
+  deal: string
+  expenses: DealExpense[]
+  expenses_total: string
+  profit: string | null
+}
+
+/**
+ * The lead's current Deal (CurrentDealSerializer), or null. D2.2c-3 H1 sent only the open deal;
+ * from D2.3b-1 it is the open deal, otherwise the latest cancelled or closed one [LEO: the latest
+ * Deal stays visible]. Money fields are decimal strings ("185000.00") or null; dates "YYYY-MM-DD" or
+ * null; `opened_at` an ISO timestamp. `projected_fee` is the projected fee, not revenue.
+ *
+ * The D2.3b-1 and D2.3b-2 fields are optional: an older backend does not send them.
  */
 export interface CurrentDeal {
   id: string
@@ -96,6 +144,20 @@ export interface CurrentDeal {
   contract_sent_on: string | null
   listing_agreement_sent_on: string | null
   opened_at: string
+  // D2.3b-1
+  buyer_price?: string | null
+  /** The assignment fee. */
+  revenue?: string | null
+  under_contract_on?: string | null
+  cancelled_at?: string | null
+  closed_at?: string | null
+  version?: number
+  under_mao?: string | null
+  // D2.3b-2: calculated by the backend; Profit is never calculated or sent by the frontend.
+  expenses?: DealExpense[]
+  expenses_total?: string
+  /** Revenue minus the total expenses; null when revenue is empty. May be negative. */
+  profit?: string | null
 }
 
 /**
@@ -187,8 +249,8 @@ export interface LeadDetail {
   seats: ApiSeat[]
   tags: ApiTagRef[]
   /**
-   * D2.2c-3 H1: the lead's open Deal, or null (no deal, or only cancelled / closed ones). Absent from
-   * a backend older than H1 (treated as null).
+   * D2.2c-3 H1: the lead's current Deal, or null. From D2.3b-1 it stays current when cancelled or
+   * closed. Absent from a backend older than H1 (treated as null).
    */
   current_deal?: CurrentDeal | null
   created_by_id: string | null

@@ -5,6 +5,7 @@
  *
  * Relative imports only: this module is also loaded by the Node test runner.
  */
+import { boardKeys } from './board-view.ts'
 import type { CurrentDeal, LeadContactLink, LeadContactPerson, LeadContactPoint, LeadDetail, LeadPropertyLink } from '../types/api/lead.ts'
 
 /** Lead query keys, by company then lead: one company's lead is never served for another. */
@@ -131,15 +132,38 @@ export const temperatureLabel = (t: LeadDetail['temperature']): string | null =>
 const DECIMAL = /^\d+(?:\.\d+)?$/
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+const DEAL_STATUSES: readonly string[] = ['open', 'cancelled', 'closed']
+
 /**
- * The lead's current open Deal, or null. The backend sends only the open deal (or null); a deal of
- * any other status, or a malformed value, is never presented as current.
+ * The lead's current Deal, or null. From D2.3b-1 the backend sends the open deal, otherwise the latest
+ * cancelled or closed one [LEO: the latest Deal stays visible], so any of the three statuses is
+ * current. An unknown status or a malformed value is never presented.
  */
 export function currentDealOf(lead: Pick<LeadDetail, 'current_deal'>): CurrentDeal | null {
   const d = lead.current_deal as unknown
   if (!d || typeof d !== 'object') return null
   const deal = d as CurrentDeal
-  return deal.status === 'open' && typeof deal.id === 'string' && !!deal.deal_type && typeof deal.deal_type.label === 'string' ? deal : null
+  return DEAL_STATUSES.includes(deal.status) && typeof deal.id === 'string' && !!deal.deal_type && typeof deal.deal_type.label === 'string' ? deal : null
+}
+
+/** The part of a TanStack QueryClient an expense write uses (structural, so it stays testable). */
+export interface LeadDetailCache {
+  setQueryData: (queryKey: readonly unknown[], data: LeadDetail) => unknown
+  invalidateQueries: (filters: { queryKey: readonly unknown[]; exact?: boolean }) => Promise<void>
+}
+
+/**
+ * D2.3b-2: an expense write answered the full lead detail: it becomes that lead's cached detail (no
+ * second read), and the company's board views are marked stale. Only that company's lead is touched.
+ */
+export function applyLeadWrite(client: LeadDetailCache, companyId: string, leadId: string, lead: LeadDetail): void {
+  client.setQueryData(leadKeys.detail(companyId, leadId), lead)
+  void client.invalidateQueries({ queryKey: boardKeys.views(companyId) })
+}
+
+/** A refused write showed the lead's figures are out of date: read that lead again. */
+export function reloadLead(client: LeadDetailCache, companyId: string, leadId: string): Promise<void> {
+  return client.invalidateQueries({ queryKey: leadKeys.detail(companyId, leadId), exact: true })
 }
 
 /**

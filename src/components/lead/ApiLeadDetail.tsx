@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { format } from 'date-fns'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { PageContainer } from '@/components/page/PageContainer'
+import { DealExpenses } from '@/components/lead/DealExpenses'
 import { LeadStageControl } from '@/components/lead/LeadStageControl'
 import { formatDecimalUsd } from '@/lib/board-view'
 import {
@@ -130,7 +131,7 @@ function LeadView({ lead, refreshing }: { lead: LeadDetail; refreshing: boolean 
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
-          <DealCard deal={currentDealOf(lead)} />
+          <DealCard lead={lead} deal={currentDealOf(lead)} />
 
           <section aria-labelledby="lead-contacts" className={card}>
             <h2 id="lead-contacts" className="mb-2 text-sm font-medium">Contacts</h2>
@@ -198,20 +199,26 @@ function dealValue(row: DealRow): string | null {
   return row.value
 }
 
-/** The lead's open Deal (D2.2c-3 H1), or "No open deal." Values are the server's; unset ones show "—". */
-function DealCard({ deal }: { deal: CurrentDeal | null }) {
+/**
+ * The lead's current Deal (open, else the latest cancelled or closed one, D2.3b-1), or "No deal yet."
+ * Values are the server's; unset ones show "—". D2.3b-2: its Expenses and Profit follow the figures.
+ */
+function DealCard({ lead, deal }: { lead: LeadDetail; deal: CurrentDeal | null }) {
   return (
     <section aria-labelledby="lead-deal" className={card} data-testid="lead-deal" data-deal-id={deal?.id}>
       <h2 id="lead-deal" className="mb-2 text-sm font-medium">Deal</h2>
-      {!deal ? <p className="text-xs text-muted">No open deal.</p> : (
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
-          {dealRows(deal).map((row) => (
-            <div key={row.field} className="contents">
-              <dt className="text-muted">{row.label}</dt>
-              <dd data-deal-field={row.field}>{dealValue(row) ?? '—'}</dd>
-            </div>
-          ))}
-        </dl>
+      {!deal ? <p className="text-xs text-muted">No deal yet.</p> : (
+        <>
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+            {dealRows(deal).map((row) => (
+              <div key={row.field} className="contents">
+                <dt className="text-muted">{row.label}</dt>
+                <dd data-deal-field={row.field}>{dealValue(row) ?? '—'}</dd>
+              </div>
+            ))}
+          </dl>
+          <DealExpenses lead={lead} deal={deal} />
+        </>
       )}
     </section>
   )

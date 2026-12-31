@@ -108,7 +108,7 @@ const VIEWS = {
   },
 }
 
-const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, content-type, accept', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' }
+const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, content-type, accept', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS' }
 /** The member's permissions as GET /companies/{id}/me/ reports them (default: view only, so no moves). */
 const VIEW_ONLY = { 'leads.view': 'all' }
 
@@ -130,6 +130,8 @@ async function openApp(opts = {}) {
     onMove: opts.onMove ?? null, onLead: opts.onLead ?? null,
     // D2.2c: GET move-forms/ (`onForms(n)` may answer instead of `moveForms`).
     formCalls: 0, moveForms: opts.moveForms ?? null, onForms: opts.onForms ?? null,
+    // D2.3b-2: expense writes (`onExpense(call, n)` answers; none: 404).
+    expenseCalls: [], onExpense: opts.onExpense ?? null,
   }
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, ...(opts.timezoneId ? { timezoneId: opts.timezoneId } : {}) })
   const page = await context.newPage()
@@ -192,6 +194,18 @@ async function openApp(opts = {}) {
       const custom = state.onForms ? await state.onForms(state.formCalls) : null
       if (custom) return reply(custom.status, custom.body)
       return state.moveForms ? reply(200, state.moveForms) : reply(404, { detail: 'Not found.', code: 'not_found' })
+    }
+    // D2.3b-2: .../leads/{id}/deals/{deal}/expenses/[{expense}/]
+    const expense = new RegExp(`^/api/v1/companies/${CID}/leads/([^/]+)/deals/([^/]+)/expenses/(?:([^/]+)/)?$`).exec(p)
+    if (expense) {
+      const call = {
+        method: req.method(), leadId: decodeURIComponent(expense[1]), dealId: decodeURIComponent(expense[2]), expenseId: expense[3] ? decodeURIComponent(expense[3]) : null,
+        search: url.search, body: req.method() === 'POST' || req.method() === 'PATCH' ? req.postDataJSON() : null,
+      }
+      state.expenseCalls.push(call)
+      const answer = state.onExpense ? await state.onExpense(call, state.expenseCalls.length) : null
+      if (answer === 'drop') return route.abort('connectionfailed').catch(() => {})
+      return answer ? reply(answer.status, answer.body) : reply(404, { detail: 'Not found.', code: 'not_found' })
     }
     const lead = new RegExp(`^/api/v1/companies/${CID}/leads/([^/]+)/$`).exec(p)
     if (lead && req.method() === 'GET') {
@@ -2732,7 +2746,7 @@ const toUnderContract = async (page, stageId = 'op-uc') => {
 
 test('D2.2c-4 Lead Detail: a Sales lead into Under Contract opens "Move to Under Contract" with nothing sent; the server form, defaults and variants', async () => {
   const { context, page, state, errors } = await pickerApp(async () => handedOff(), { moveForms: handoffForms() })
-  assert.equal(await page.getByTestId('lead-deal').innerText().then((t) => t.includes('No open deal.')), true, 'no current deal yet')
+  assert.equal(await page.getByTestId('lead-deal').innerText().then((t) => t.includes('No deal yet.')), true, 'no current deal yet')
   await toUnderContract(page)
   await dialog(page).waitFor()
   assert.equal(await dialog(page).getByRole('heading').first().innerText(), 'Move to Under Contract')
@@ -2831,12 +2845,13 @@ test('D2.2c-4 Lead Detail: Cancel, Escape and the close button send nothing; a c
   await context.close()
 })
 
-test('D2.2c-4 Lead Detail: an Operations lead moved into Under Contract is an ordinary move (no form); closed and cancelled deals are not current', async () => {
+test('D2.2c-4 Lead Detail: an Operations lead moved into Under Contract is an ordinary move (no form); D2.3b-1: a closed deal stays current', async () => {
   const opsLead = { ...leadAt(ref(OPS_CLOSED, 'closed', 'Closed'), ref('op-closed', 'closed', 'Closed'), 4), current_deal: openDeal({ status: 'closed' }) }
   const { context, page, state } = await pickerApp(async () => ({ status: 200, body: { ...leadAt(UC_REF, OP_UC, 5), current_deal: null } }), {
     moveForms: handoffForms(), onLead: async () => ({ status: 200, body: opsLead }),
   })
-  assert.ok((await page.getByTestId('lead-deal').innerText()).includes('No open deal.'), 'a closed deal is not shown as current')
+  assert.equal(await page.getByTestId('lead-deal').getAttribute('data-deal-id'), uid(900), 'the latest (closed) deal is the current deal')
+  assert.equal(await dealText(page, 'status'), 'Closed')
   await toUnderContract(page)
   await until(async () => state.moveCalls.length === 1, 'sent at once')
   assert.deepEqual(state.moveCalls[0].body, { expected_version: 4, board: OPS_UC, stage: 'op-uc' }, 'no form, no request id')
@@ -2954,4 +2969,236 @@ test('D2.2c-4 board: an Operations stage move into Under Contract stays an ordin
   assert.deepEqual(state.moveCalls[0].body, { expected_version: 3, board: OPS_UC, stage: 'op-uc' })
   assert.equal(await dialog(page).count(), 0)
   await context.close()
+})
+
+// --- D2.3b-2: the current Deal's Expenses and Profit on the API Lead Detail page ---------------------
+
+const xp = (n, category, label, amount, over = {}) => ({
+  id: uid(950 + n), category, category_label: label, amount, note: '', version: 1, created_at: '2027-01-01T10:00:00Z', updated_at: '2027-01-01T10:00:00Z', ...over,
+})
+const xDeal = (over = {}) => openDeal({
+  deal_type: { id: UC_TYPE('cash').id, key: 'cash', label: 'Cash' }, contract_price: '185000.00', listed_at: null, contract_sent_on: '2027-01-04', listing_agreement_sent_on: null,
+  buyer_price: '200000.00', revenue: '15000.00', version: 2, under_mao: null, under_contract_on: '2027-01-04', cancelled_at: null, closed_at: null,
+  expenses: [], expenses_total: '0.00', profit: '15000.00', ...over,
+})
+const xLead = (deal, version = 5) => ({ ...leadAt(UC_REF, OP_UC, version), current_deal: deal })
+const expensesBox = (page) => page.getByTestId('deal-expenses')
+const expenseForm = (page) => page.getByTestId('expense-form')
+const expenseRows = (page) => expensesBox(page).locator('[data-expense-id]').evaluateAll((els) => els.map((e) => [
+  e.querySelector('[data-expense-field=category]')?.textContent ?? '', e.querySelector('[data-expense-field=note]')?.textContent ?? '', e.querySelector('[data-expense-field=amount]')?.textContent ?? '',
+]))
+
+/** The lead page with `deal`; `onExpense(call, n, box)` answers the expense writes (box.lead is what GET leads/{id}/ answers). */
+async function expenseApp(deal, onExpense = async () => null, extra = {}) {
+  const box = { lead: xLead(deal) }
+  const app = await openApp({
+    permissions: EDITOR, boards: PICKER_BOARDS, moveForms: PICKER_FORMS,
+    onLead: async () => ({ status: 200, body: box.lead }),
+    onExpense: async (call, n) => {
+      const answer = await onExpense(call, n, box)
+      if (answer && answer !== 'drop' && answer.status < 300) box.lead = answer.body
+      return answer
+    },
+    ...extra,
+  })
+  await signInTo(app.page, '/leads/L1')
+  await leadPage(app.page).waitFor()
+  await expensesBox(app.page).waitFor()
+  return { ...app, box }
+}
+
+test('D2.3b-2 Expenses: the server\'s expenses, total and Profit on the Deal card; "None yet"; Profit null is "—", negative is shown', async () => {
+  const { context, page, state, errors } = await expenseApp(xDeal({
+    expenses: [xp(1, 'rehab', 'Rehab', '2400.00', { note: 'Roof' }), xp(2, 'closing_costs', 'Closing costs', '3700.50')], expenses_total: '6100.50', profit: '8899.50',
+  }))
+  assert.equal(await expensesBox(page).locator('h3').innerText(), 'Expenses')
+  assert.deepEqual(await expenseRows(page), [['Rehab', 'Roof', '$2,400'], ['Closing costs', '', '$3,700.50']])
+  assert.equal(await page.getByTestId('expenses-total').innerText(), '$6,100.50')
+  assert.equal(await dealText(page, 'profit'), '$8,899.50')
+  assert.equal(state.calls.filter((c) => c.includes('/expenses/')).length, 0, 'no separate expenses read: Lead Detail carries them')
+  await context.close()
+
+  const empty = await expenseApp(xDeal({ revenue: null, profit: null }))
+  assert.equal(await empty.page.getByTestId('expenses-empty').innerText(), 'None yet')
+  assert.equal(await empty.page.getByTestId('expenses-total').innerText(), '$0')
+  assert.equal(await dealText(empty.page, 'profit'), '—', 'no revenue: no Profit')
+  await empty.context.close()
+
+  const loss = await expenseApp(xDeal({ expenses: [xp(1, 'rehab', 'Rehab', '20000.00')], expenses_total: '20000.00', profit: '-5000.00' }))
+  assert.equal(await dealText(loss.page, 'profit'), '-$5,000')
+  assert.deepEqual(errors, [])
+  await loss.context.close()
+})
+
+test('D2.3b-2 Add: categories in LEO order, Rehab first; POST once with category, amount and note only; the answer is the page (no second read)', async () => {
+  const added = xDeal({ expenses: [xp(1, 'marketing', 'Marketing', '1250.50', { note: 'Mailers' })], expenses_total: '1250.50', profit: '13749.50' })
+  const { context, page, state, errors } = await expenseApp(xDeal(), async () => ({ status: 201, body: xLead(added, 6) }))
+  await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
+  await expenseForm(page).waitFor()
+  assert.deepEqual(await expenseForm(page).locator('select option').evaluateAll((els) => els.map((e) => e.textContent)),
+    ['Rehab', 'Holding', 'Acquisition', 'Marketing', 'Dispo', 'Closing costs', 'Commission', 'Buyer credit', 'Seller credit', 'Other'])
+  assert.equal(await expenseForm(page).locator('select').inputValue(), 'rehab', 'Rehab by default')
+  assert.equal(await expenseForm(page).locator('input[type=date]').count(), 0, 'no date field')
+  await expenseForm(page).locator('select').selectOption({ label: 'Marketing' })
+  await expenseForm(page).getByLabel('Amount').fill('$1,250.5')
+  await expenseForm(page).getByLabel('Note (optional)').fill('Mailers')
+  const leadReads = state.leadCalls.length
+  await expenseForm(page).getByRole('button', { name: 'Add expense' }).click()
+  await until(async () => (await expenseRows(page)).length === 1, 'the answer shown')
+  assert.equal(state.expenseCalls.length, 1)
+  assert.deepEqual(state.expenseCalls[0], { method: 'POST', leadId: 'L1', dealId: uid(900), expenseId: null, search: '', body: { category: 'marketing', amount: '1250.50', note: 'Mailers' } })
+  assert.deepEqual(await expenseRows(page), [['Marketing', 'Mailers', '$1,250.50']])
+  assert.equal(await page.getByTestId('expenses-total').innerText(), '$1,250.50')
+  assert.equal(await dealText(page, 'profit'), '$13,749.50', 'the server\'s Profit')
+  assert.equal(await leadVersion(page), '6')
+  assert.equal(state.leadCalls.length, leadReads, 'the write answer replaced the cached lead: no second read')
+  assert.equal(await expenseForm(page).count(), 0, 'the form closed')
+  assert.match(await toastText(page), /Expense added\./)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.3b-2 Edit sends PATCH with the expense\'s expected_version and only what changed; Delete asks first and sends ?expected_version', async () => {
+  const roof = xp(1, 'rehab', 'Rehab', '2400.00', { note: 'Roof', version: 3 })
+  const edited = { ...roof, category: 'holding', category_label: 'Holding', amount: '2600.00', version: 4 }
+  const { context, page, state, errors } = await expenseApp(xDeal({ expenses: [roof], expenses_total: '2400.00', profit: '12600.00' }), async (call) => {
+    if (call.method === 'PATCH') return { status: 200, body: xLead(xDeal({ expenses: [edited], expenses_total: '2600.00', profit: '12400.00' }), 6) }
+    if (call.method === 'DELETE') return { status: 200, body: xLead(xDeal(), 7) }
+    return null
+  })
+  await expensesBox(page).getByRole('button', { name: 'Edit Rehab expense' }).click()
+  assert.equal(await expenseForm(page).getByLabel('Amount').inputValue(), '2400')
+  assert.equal(await expenseForm(page).getByLabel('Note (optional)').inputValue(), 'Roof')
+  await expenseForm(page).locator('select').selectOption({ label: 'Holding' })
+  await expenseForm(page).getByLabel('Amount').fill('2600')
+  await expenseForm(page).getByRole('button', { name: 'Save' }).click()
+  await until(async () => (await expenseRows(page))[0]?.[0] === 'Holding', 'the edit shown')
+  assert.deepEqual(state.expenseCalls[0], { method: 'PATCH', leadId: 'L1', dealId: uid(900), expenseId: roof.id, search: '', body: { expected_version: 3, category: 'holding', amount: '2600.00' } })
+  assert.equal(await dealText(page, 'profit'), '$12,400')
+
+  await expensesBox(page).getByRole('button', { name: 'Delete Holding expense' }).click()
+  const confirm = page.getByRole('dialog')
+  await confirm.waitFor()
+  assert.match(await confirm.innerText(), /Delete expense\?/)
+  assert.equal(state.expenseCalls.length, 1, 'nothing sent before confirming')
+  await confirm.getByRole('button', { name: 'Delete' }).click()
+  await until(async () => (await page.getByTestId('expenses-empty').count()) === 1, 'deleted')
+  assert.deepEqual(state.expenseCalls[1], { method: 'DELETE', leadId: 'L1', dealId: uid(900), expenseId: roof.id, search: '?expected_version=4', body: null })
+  assert.equal(await dealText(page, 'profit'), '$15,000')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.3b-2 an edit with nothing changed sends nothing; Cancel closes the form', async () => {
+  const roof = xp(1, 'rehab', 'Rehab', '2400.00', { note: 'Roof', version: 3 })
+  const { context, page, state } = await expenseApp(xDeal({ expenses: [roof], expenses_total: '2400.00' }))
+  await expensesBox(page).getByRole('button', { name: 'Edit Rehab expense' }).click()
+  await expenseForm(page).getByRole('button', { name: 'Save' }).click()
+  await until(async () => (await expenseForm(page).count()) === 0, 'closed')
+  await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
+  await expenseForm(page).getByRole('button', { name: 'Cancel' }).click()
+  await until(async () => (await expenseForm(page).count()) === 0, 'cancelled')
+  assert.equal(state.expenseCalls.length, 0)
+  await context.close()
+})
+
+test('D2.3b-2 validation: a bad amount is caught before sending; a server 400 shows its field message and keeps the form', async () => {
+  const { context, page, state } = await expenseApp(xDeal(), async () => ({ status: 400, body: { detail: 'Some fields are not valid.', code: 'invalid_request', fields: { amount: ['Ensure that there are no more than 12 digits before the decimal point.'] } } }))
+  await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
+  await expenseForm(page).getByRole('button', { name: 'Add expense' }).click()
+  assert.equal(await page.getByTestId('expense-amount-error').innerText(), 'Enter an amount.')
+  await expenseForm(page).getByLabel('Amount').fill('12.345')
+  await expenseForm(page).getByRole('button', { name: 'Add expense' }).click()
+  await until(async () => (await page.getByTestId('expense-amount-error').innerText()) === 'Use at most two decimal places.', 'local message')
+  assert.equal(state.expenseCalls.length, 0, 'nothing sent')
+  await expenseForm(page).getByLabel('Amount').fill('50')
+  await expenseForm(page).getByRole('button', { name: 'Add expense' }).click()
+  await until(async () => /no more than 12 digits/.test(await page.getByTestId('expense-amount-error').innerText()), 'the server field message')
+  assert.equal(state.expenseCalls.length, 1)
+  assert.equal(await expenseForm(page).count(), 1, 'the form stays open')
+  await context.close()
+})
+
+test('D2.3b-2 conflicts: expense_version_conflict and deal_not_current are reported and the lead is read again; a permission refusal is reported', async () => {
+  const roof = xp(1, 'rehab', 'Rehab', '2400.00', { version: 3 })
+  const newer = { ...roof, amount: '2500.00', version: 4 }
+  const answers = [
+    { status: 409, body: { detail: 'This expense was changed by someone else.', code: 'expense_version_conflict', current_version: 4 } },
+    { status: 409, body: { detail: 'This is not the lead\'s current deal.', code: 'deal_not_current' } },
+    { status: 403, body: { detail: 'You do not have permission to perform this action.', code: 'not_authorized' } },
+  ]
+  const { context, page, state, box } = await expenseApp(xDeal({ expenses: [roof], expenses_total: '2400.00' }), async (call, n, b) => {
+    if (n === 1) b.lead = xLead(xDeal({ expenses: [newer], expenses_total: '2500.00' }), 6)
+    return answers[n - 1]
+  })
+  await expensesBox(page).getByRole('button', { name: 'Edit Rehab expense' }).click()
+  await expenseForm(page).getByLabel('Amount').fill('2450')
+  const reads = state.leadCalls.length
+  await expenseForm(page).getByRole('button', { name: 'Save' }).click()
+  await until(async () => /changed by someone else/.test(await page.getByTestId('expense-error').innerText()), 'reported')
+  await until(async () => (await expenseRows(page))[0]?.[2] === '$2,500', 'the lead read again')
+  assert.ok(state.leadCalls.length > reads)
+  assert.equal(box.lead.current_deal.expenses[0].version, 4)
+
+  await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
+  await expenseForm(page).getByLabel('Amount').fill('10')
+  await expenseForm(page).getByRole('button', { name: 'Add expense' }).click()
+  await until(async () => /no longer the lead’s current deal/.test(await page.getByTestId('expense-error').innerText()), 'deal_not_current reported')
+  assert.equal(await expenseForm(page).count(), 0, 'the form closed: the deal changed')
+
+  await expensesBox(page).getByRole('button', { name: 'Delete Rehab expense' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+  await until(async () => /don’t have permission/.test(await page.getByTestId('expense-error').innerText()), '403 reported')
+  assert.equal(state.expenseCalls.length, 3)
+  assert.deepEqual(state.expenseCalls.map((c) => c.method), ['PATCH', 'POST', 'DELETE'], 'each sent once, nothing retried')
+  await context.close()
+})
+
+test('D2.3b-2 helpers: Commission and Closing costs take an optional percent of the buyer price; Closing costs suggests 2% of the contract price; the percent is never sent', async () => {
+  const { context, page, state } = await expenseApp(xDeal(), async () => ({ status: 201, body: xLead(xDeal(), 6) }))
+  await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
+  assert.equal(await page.getByTestId('expense-percent-helper').count(), 0, 'Rehab: no helper')
+  await expenseForm(page).locator('select').selectOption({ label: 'Commission' })
+  assert.equal(await page.getByTestId('expense-closing-suggestion').count(), 0, 'Commission has no default')
+  assert.equal(await expenseForm(page).getByLabel('Amount').inputValue(), '', 'no amount filled in')
+  await expenseForm(page).getByLabel('Percent of buyer price (optional)').fill('2.5')
+  assert.equal(await expenseForm(page).getByLabel('Amount').inputValue(), '5000', '2.5% of $200,000')
+  assert.match(await page.getByTestId('expense-percent-amount').innerText(), /2\.5% of \$200,000 = \$5,000/)
+  await expenseForm(page).getByLabel('Amount').fill('4800')
+  assert.equal(await expenseForm(page).getByLabel('Amount').inputValue(), '4800', 'a typed amount is kept')
+
+  await expenseForm(page).locator('select').selectOption({ label: 'Closing costs' })
+  assert.match(await page.getByTestId('expense-closing-suggestion').innerText(), /Suggested: \$3,700 \(2% of the contract price\)/)
+  assert.equal(await expenseForm(page).getByLabel('Amount').inputValue(), '4800', 'switching category keeps the amount')
+  await page.getByTestId('expense-closing-suggestion').getByRole('button', { name: 'Use' }).click()
+  assert.equal(await expenseForm(page).getByLabel('Amount').inputValue(), '3700')
+  await expenseForm(page).getByRole('button', { name: 'Add expense' }).click()
+  await until(async () => state.expenseCalls.length === 1, 'sent')
+  assert.deepEqual(state.expenseCalls[0].body, { category: 'closing_costs', amount: '3700.00', note: '' }, 'no percentage sent')
+  await context.close()
+
+  const bare = await expenseApp(xDeal({ buyer_price: null, contract_price: null }))
+  await expensesBox(bare.page).getByRole('button', { name: '+ Add' }).click()
+  await expenseForm(bare.page).locator('select').selectOption({ label: 'Closing costs' })
+  assert.equal(await expenseForm(bare.page).getByLabel('Percent of buyer price (optional)').isDisabled(), true, 'no buyer price: no percent')
+  assert.match(await expenseForm(bare.page).innerText(), /No contract price on this deal/)
+  await bare.context.close()
+})
+
+test('D2.3b-2 cancelled and closed deals can still be edited; a member without leads.edit sees the figures read-only', async () => {
+  for (const status of ['cancelled', 'closed']) {
+    const deal = xDeal({ status, expenses: [xp(1, 'rehab', 'Rehab', '100.00')], expenses_total: '100.00', ...(status === 'cancelled' ? { cancelled_at: '2027-01-10T10:00:00Z' } : { closed_at: '2027-01-10T10:00:00Z' }) })
+    const { context, page, state } = await expenseApp(deal, async () => ({ status: 201, body: xLead(deal, 6) }))
+    assert.equal(await dealText(page, 'status'), status === 'cancelled' ? 'Cancelled' : 'Closed')
+    assert.equal(await expensesBox(page).getByRole('button', { name: 'Edit Rehab expense' }).isEnabled(), true)
+    await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
+    await expenseForm(page).getByLabel('Amount').fill('5')
+    await expenseForm(page).getByRole('button', { name: 'Add expense' }).click()
+    await until(async () => state.expenseCalls.length === 1, `${status}: sent`)
+    await context.close()
+  }
+  const viewer = await expenseApp(xDeal({ expenses: [xp(1, 'rehab', 'Rehab', '100.00')], expenses_total: '100.00' }), undefined, { permissions: VIEW_ONLY })
+  assert.deepEqual(await expenseRows(viewer.page), [['Rehab', '', '$100']])
+  assert.equal(await expensesBox(viewer.page).getByRole('button').count(), 0, 'no Add, Edit or Delete')
+  await viewer.context.close()
 })
