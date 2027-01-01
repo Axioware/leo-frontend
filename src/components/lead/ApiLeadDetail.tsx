@@ -6,6 +6,7 @@ import { DealEditing } from '@/components/lead/DealEditing'
 import { DealExpenses } from '@/components/lead/DealExpenses'
 import { LeadNotes } from '@/components/lead/LeadNotes'
 import { LeadStageControl } from '@/components/lead/LeadStageControl'
+import { LeadTags } from '@/components/lead/LeadTags'
 import { formatDecimalUsd } from '@/lib/board-view'
 import {
   MONEY_FIELDS, addressLine, calendarDate, classifyLeadFailure, currentDealOf, dealRows, keyLabel, leadKeys, leadTitle, orderedContacts, orderedPoints, personName,
@@ -123,10 +124,13 @@ function LeadView({ lead, refreshing }: { lead: LeadDetail; refreshing: boolean 
             <p className="text-xs text-muted" data-testid="lead-position">
               Lead #{lead.number} · {lead.board.name} · {lead.stage.name}{since ? ` · in stage since ${since}` : ''}
             </p>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="lead-chips">
               {lead.archived_at && <span className="rounded-full bg-ink/10 px-2 py-0.5 text-[11px]">Archived {day(lead.archived_at)}</span>}
               {temperature && <span className="rounded-full bg-ink/10 px-2 py-0.5 text-[11px]">{temperature}</span>}
-              {lead.tags.map((t) => <span key={t.id} className="rounded-full border border-line px-2 py-0.5 text-[11px]">{t.name}</span>)}
+              {lead.source && <span className="rounded-full bg-ink/10 px-2 py-0.5 text-[11px]" data-testid="lead-source-chip"><span className="sr-only">Source: </span>{lead.source.name}</span>}
+              {lead.vendor && <span className="rounded-full bg-ink/10 px-2 py-0.5 text-[11px]" data-testid="lead-vendor-chip"><span className="sr-only">Vendor: </span>{lead.vendor.name}</span>}
+              {/* D2.4b-1: the tags after the source and vendor chips [LEO], and the "Tags on this deal" picker. */}
+              <LeadTags lead={lead} />
             </div>
           </div>
           <BackLinks />

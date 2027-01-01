@@ -85,6 +85,16 @@ test('demo mode: the existing lead detail still renders, and a board card still 
   await page.close()
 })
 
+test('demo mode (D2.4b-1): the demo lead header keeps its own tag picker; the API "Tags on this deal" control is not there', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  await page.goto(`${BASE}/leads/ld_0001`, { waitUntil: 'networkidle' })
+  await page.getByRole('tablist', { name: 'Lead sections' }).waitFor()
+  assert.equal(await page.getByTestId('lead-tags-control').count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Tags on this deal' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: /^Tag$/ }).count(), 1, 'the demo "+ Tag" popover trigger')
+  await page.close()
+})
+
 test('demo mode: a board card still moves locally with the store, a Moved toast and Undo; no API requests', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   const remote = []

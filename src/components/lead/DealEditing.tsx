@@ -7,7 +7,8 @@ import {
   dealTypeChoices, dispositionsBody, dispositionsDraftOf, isListingDeal, percentText, type AcquisitionKey, type AcquisitionsDraft, type DealEditFailure,
   type DispositionKey, type DispositionsDraft,
 } from '@/lib/deal-editing'
-import { applyLeadWrite, calendarDate, reloadLead } from '@/lib/lead-detail'
+import { calendarDate, reloadLead } from '@/lib/lead-detail'
+import { beginLeadWrite } from '@/lib/lead-writes'
 import { apiClient } from '@/services/api/client'
 import { updateAcquisitions, updateDeal } from '@/services/api/dealEditing'
 import { fetchMoveForms } from '@/services/api/moveForms'
@@ -28,7 +29,8 @@ type Section = 'acquisitions' | 'dispositions'
  *     leads/{id}/acquisitions/ once, with only the changed fields, the lead's version, and the Deal's
  *     version when a Deal field changed. Under MAO (the server's calculation) is shown, never edited.
  *   - Dispositions: Buyer price and Revenue, Edit / Save / Cancel; PATCH leads/{id}/deals/{deal_id}/.
- *   - The answer is the full lead detail: it replaces the cached lead (applyLeadWrite). A conflict or
+ *   - The answer is the full lead detail: it reaches the cached lead through lib/lead-writes.ts
+ *     (ordered against tag and expense writes to the same lead). A conflict or
  *     a vanished deal reads the lead again; every failure is reported.
  *   - One section is edited at a time, so a save never meets a version the page itself just changed.
  *   - Cancelled and closed deals are edited like open ones (the type too) [LEO].
@@ -58,17 +60,19 @@ function useDealSave<Body>(lead: LeadDetail, send: (companyId: string, body: Bod
   const queryClient = useQueryClient()
   const [failure, setFailure] = useState<DealEditFailure | null>(null)
   const mutation = useMutation({
+    onMutate: () => ({ write: companyId ? beginLeadWrite(queryClient, companyId, lead.id) : null }),
     mutationFn: (body: Body) => {
       if (!companyId) throw new Error('No workspace selected.')
       return send(companyId, body)
     },
-    onSuccess: (detail) => {
-      if (companyId) applyLeadWrite(queryClient, companyId, lead.id, detail)
+    onSuccess: (detail, _body, ctx) => {
+      ctx.write?.answered(detail)
       setFailure(null)
       onDone()
       useUiStore.getState().showToast('Saved.')
     },
-    onError: (error) => {
+    onError: (error, _body, ctx) => {
+      ctx?.write?.abandoned()
       const f = classifyDealEditFailure(error)
       setFailure(f)
       useUiStore.getState().showToast(f.message)

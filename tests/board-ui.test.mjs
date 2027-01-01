@@ -108,7 +108,7 @@ const VIEWS = {
   },
 }
 
-const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, content-type, accept', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS' }
+const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, content-type, accept', 'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS' }
 /** The member's permissions as GET /companies/{id}/me/ reports them (default: view only, so no moves). */
 const VIEW_ONLY = { 'leads.view': 'all' }
 
@@ -136,6 +136,8 @@ async function openApp(opts = {}) {
     dealEditCalls: [], onDealEdit: opts.onDealEdit ?? null,
     // D2.4a-1: .../leads/{id}/notes/[{note}/] (`onNotes(call, n)` answers or returns 'drop'; none: an empty first page, writes 404).
     noteCalls: [], onNotes: opts.onNotes ?? null,
+    // D2.4b-1: lead tag writes.
+    leadTagCalls: [], onLeadTag: opts.onLeadTag ?? null,
   }
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, ...(opts.timezoneId ? { timezoneId: opts.timezoneId } : {}) })
   const page = await context.newPage()
@@ -208,6 +210,15 @@ async function openApp(opts = {}) {
       }
       state.expenseCalls.push(call)
       const answer = state.onExpense ? await state.onExpense(call, state.expenseCalls.length) : null
+      if (answer === 'drop') return route.abort('connectionfailed').catch(() => {})
+      return answer ? reply(answer.status, answer.body) : reply(404, { detail: 'Not found.', code: 'not_found' })
+    }
+    // D2.4b-1: PUT / DELETE .../leads/{id}/tags/{tag}/ (`onLeadTag(call, n)` answers or returns 'drop'; none: 404).
+    const leadTag = new RegExp(`^/api/v1/companies/${CID}/leads/([^/]+)/tags/([^/]+)/$`).exec(p)
+    if (leadTag) {
+      const call = { method: req.method(), leadId: decodeURIComponent(leadTag[1]), tagId: decodeURIComponent(leadTag[2]), body: req.postData() }
+      state.leadTagCalls.push(call)
+      const answer = state.onLeadTag ? await state.onLeadTag(call, state.leadTagCalls.length) : null
       if (answer === 'drop') return route.abort('connectionfailed').catch(() => {})
       return answer ? reply(answer.status, answer.body) : reply(404, { detail: 'Not found.', code: 'not_found' })
     }
@@ -3904,4 +3915,458 @@ test('D2.4a-1 lead_not_found on a write is reported and the draft is kept', asyn
   await until(async () => /no longer exists or isn’t available/.test(await notesBox(page).getByTestId('notes-error-message').innerText().catch(() => '')), 'reported')
   assert.equal(await composer(page).getByLabel('New note').inputValue(), 'Still here')
   await context.close()
+})
+
+// --- D2.4b-1: Lead Detail tags (pills and the "Tags on this deal" picker) -----------------------------
+
+const T_MOT = 'cccccccc-0000-4000-8000-000000000001'
+const T_PRO = 'cccccccc-0000-4000-8000-000000000002'
+const T_VAC = 'cccccccc-0000-4000-8000-000000000003'
+const T_ABS = 'cccccccc-0000-4000-8000-000000000004'
+const CTAGS = [
+  { ...tagItem(T_MOT, 'Motivated'), color: '#22c55e' }, { ...tagItem(T_PRO, 'Probate'), color: '#a855f7' },
+  { ...tagItem(T_VAC, 'Vacant Lot'), color: '' }, { ...tagItem(T_ABS, 'Absentee Owner'), color: '#3b82f6' },
+]
+const tref = (id) => { const t = CTAGS.find((x) => x.id === id); return { id: t.id, name: t.name, color: t.color } }
+const salesLead = (tags = [], version = 5) => ({ ...leadDetail('L1', 1042, DISC, version), source: ref('src-1', 'website', 'Website'), vendor: ref('ven-1', 'ppl', 'PPL Vendor'), tags })
+const opsLead = (tags = [], version = 5) => ({ ...eLead(xDeal(), version), tags })
+
+/** A server for the tag writes: PUT adds (a new tag raises the version), DELETE removes; repeats change nothing. */
+function tagServer(box) {
+  return async (call) => {
+    const has = box.lead.tags.some((t) => t.id === call.tagId)
+    if (!CTAGS.some((t) => t.id === call.tagId)) return { status: 404, body: { detail: 'No such tag.', code: 'tag_not_found' } }
+    if (call.method === 'PUT' && !has) box.lead = { ...box.lead, version: box.lead.version + 1, tags: [...box.lead.tags, tref(call.tagId)].sort((a, b) => a.name.localeCompare(b.name)) }
+    if (call.method === 'DELETE' && has) box.lead = { ...box.lead, version: box.lead.version + 1, tags: box.lead.tags.filter((t) => t.id !== call.tagId) }
+    return { status: 200, body: box.lead }
+  }
+}
+
+async function tagsApp(lead, { permissions = EDITOR, onLeadTag, ...extra } = {}) {
+  const box = { lead }
+  const server = tagServer(box)
+  const app = await openApp({
+    permissions, boards: PICKER_BOARDS, moveForms: handoffForms(),
+    onLead: async () => ({ status: 200, body: box.lead }),
+    onTags: async () => ({ status: 200, body: CTAGS }),
+    onLeadTag: onLeadTag ? (call, n) => onLeadTag(call, n, box, server) : server,
+    ...extra,
+  })
+  await signInTo(app.page, '/leads/L1')
+  await leadPage(app.page).waitFor()
+  return { ...app, box }
+}
+const tagControl = (page) => page.getByTestId('lead-tags-control')
+const tagPicker = (page) => page.getByTestId('lead-tags-picker')
+const tagOption = (page, name) => tagPicker(page).getByRole('button', { name, exact: true })
+const pillNames = (page) => page.getByTestId('lead-tag').allInnerTexts()
+const optionNames = (page) => tagPicker(page).locator('button[data-tag-id]').evaluateAll((els) => els.map((e) => e.querySelector('.truncate').textContent))
+const onNames = (page) => tagPicker(page).locator('button[aria-pressed="true"]').evaluateAll((els) => els.map((e) => e.querySelector('.truncate').textContent))
+async function openTags(page) {
+  await tagControl(page).click()
+  await tagPicker(page).waitFor()
+  await until(async () => (await tagPicker(page).locator('button[data-tag-id]').count()) > 0, 'the tag list')
+}
+
+test('D2.4b-1 pills: the lead\'s tags in their colours (tint and outline), after the source and vendor chips; not clickable; compact control', async () => {
+  const { context, page, errors } = await tagsApp(salesLead([tref(T_MOT), tref(T_VAC)]))
+  const chips = await page.getByTestId('lead-chips').locator(':scope > *').evaluateAll((els) => els.map((e) => e.dataset.testid ?? e.tagName))
+  assert.deepEqual(chips, ['lead-source-chip', 'lead-vendor-chip', 'lead-tag', 'lead-tag', 'lead-tags-control'], 'source, vendor, tags, then the control')
+  assert.deepEqual(await pillNames(page), ['Motivated', 'Vacant Lot'])
+  const style = await page.locator(`[data-testid=lead-tag][data-tag-id="${T_MOT}"]`).evaluate((e) => { const s = getComputedStyle(e); return [s.borderTopColor, s.backgroundColor, s.borderTopLeftRadius, e.tagName] })
+  assert.deepEqual(style.slice(0, 2), ['rgb(34, 197, 94)', 'rgba(34, 197, 94, 0.12)'], 'the tag\'s own colour: outline and tint')
+  assert.notEqual(style[2], '0px', 'rounded')
+  assert.equal(style[3], 'SPAN', 'a pill is not a button or link')
+  assert.equal(await page.locator(`[data-testid=lead-tag][data-tag-id="${T_VAC}"]`).getAttribute('style'), null, 'no colour: the neutral pill')
+  const control = tagControl(page)
+  assert.equal(await control.getAttribute('aria-label'), 'Tags on this deal')
+  assert.equal(await control.getAttribute('title'), 'Tags on this deal')
+  assert.equal((await control.innerText()).trim(), '', 'compact: icons only, no "Tag +"')
+  assert.equal(await control.locator('svg').count(), 2, 'a tag icon and a plus')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.4b-1 picker: "Tag +" when empty; heading, search, colours and ON; Escape and an outside click close it; focus returns', async () => {
+  const empty = await tagsApp(salesLead([]))
+  assert.equal((await tagControl(empty.page).innerText()).trim(), 'Tag +')
+  assert.equal(await empty.page.getByTestId('lead-tag').count(), 0)
+  await empty.context.close()
+
+  const app = await tagsApp(salesLead([tref(T_PRO)]))
+  await openTags(app.page)
+  const picker = tagPicker(app.page)
+  assert.equal(await picker.getByRole('heading').innerText(), 'TAGS, PICK ANY NUMBER')
+  const search = picker.getByRole('searchbox', { name: 'Find or make a tag' })
+  assert.equal(await search.getAttribute('placeholder'), 'Find or make a tag')
+  await until(async () => await search.evaluate((e) => e === document.activeElement), 'the search has focus')
+  assert.deepEqual(await optionNames(app.page), ['Absentee Owner', 'Motivated', 'Probate', 'Vacant Lot'], 'every company tag, by name')
+  assert.deepEqual(await onNames(app.page), ['Probate'])
+  assert.match(await tagOption(app.page, 'Probate').innerText(), /ON/)
+  assert.doesNotMatch(await tagOption(app.page, 'Motivated').innerText(), /ON/)
+  assert.equal(await picker.getByRole('button', { name: /save/i }).count(), 0, 'no Save')
+  assert.equal(await picker.getByText(/create|make "/i).count(), 0, 'no create action in this milestone')
+  const swatch = await tagOption(app.page, 'Motivated').locator('span').first().evaluate((e) => getComputedStyle(e).backgroundColor)
+  assert.equal(swatch, 'rgb(34, 197, 94)')
+
+  await app.page.keyboard.press('Escape')
+  await until(async () => (await tagPicker(app.page).count()) === 0, 'Escape closed it')
+  assert.equal(await tagControl(app.page).evaluate((e) => e === document.activeElement), true, 'focus back on the control')
+  await openTags(app.page)
+  await app.page.getByRole('heading', { level: 1 }).click()
+  await until(async () => (await tagPicker(app.page).count()) === 0, 'an outside click closed it')
+  assert.equal(app.state.leadTagCalls.length, 0, 'opening and closing writes nothing')
+  await app.context.close()
+})
+
+test('D2.4b-1 search: case-insensitive, anywhere in the name; keyboard reaches the results', async () => {
+  const { context, page, state } = await tagsApp(salesLead([]))
+  await openTags(page)
+  const search = tagPicker(page).getByRole('searchbox', { name: 'Find or make a tag' })
+  await search.fill('OWN')
+  assert.deepEqual(await optionNames(page), ['Absentee Owner'])
+  await search.fill('at')
+  assert.deepEqual(await optionNames(page), ['Motivated', 'Probate'])
+  await search.fill('  lot')
+  assert.deepEqual(await optionNames(page), ['Vacant Lot'])
+  await search.fill('zzz')
+  assert.match(await tagPicker(page).getByTestId('tags-none').innerText(), /No tags match “zzz”/)
+  await search.fill('a')
+  await search.press('ArrowDown')
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Absentee Owner')
+  await page.keyboard.press('ArrowDown')
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Motivated')
+  await page.keyboard.press('Enter')
+  await until(() => state.leadTagCalls.length === 1, 'Enter applies the focused tag')
+  assert.deepEqual(state.leadTagCalls.map((c) => [c.method, c.tagId]), [['PUT', T_MOT]])
+  await context.close()
+})
+
+test('D2.4b-1 add and remove: one PUT / one DELETE each, applied at once; the returned lead (and version) replaces the shown one; no lead re-read', async () => {
+  const { context, page, state, errors } = await tagsApp(salesLead([], 5))
+  await openTags(page)
+  await tagOption(page, 'Motivated').click()
+  await until(async () => (await leadVersion(page)) === '6', 'the answer\'s version')
+  assert.deepEqual(state.leadTagCalls.map((c) => [c.method, c.leadId, c.tagId, c.body]), [['PUT', 'L1', T_MOT, null]], 'one PUT, no body')
+  assert.deepEqual(await pillNames(page), ['Motivated'])
+  assert.deepEqual(await onNames(page), ['Motivated'], 'ON at once; the picker stays open')
+  await tagOption(page, 'Probate').click()
+  await until(async () => (await leadVersion(page)) === '7', 'second add')
+  await tagOption(page, 'Motivated').click()
+  await until(async () => (await leadVersion(page)) === '8', 'removed')
+  assert.deepEqual(state.leadTagCalls.map((c) => [c.method, c.tagId]), [['PUT', T_MOT], ['PUT', T_PRO], ['DELETE', T_MOT]])
+  assert.deepEqual(await pillNames(page), ['Probate'])
+  assert.deepEqual(await onNames(page), ['Probate'])
+  assert.equal(state.leadCalls.length, 1, 'the answers are used; the lead is not read again')
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('D2.4b-1 rapid clicks: a double click is one PUT; a click on another tag while one write is in flight is ignored; the final state is the server\'s', async () => {
+  const held = noteGate()
+  let first = true
+  const { context, page, state } = await tagsApp(salesLead([], 5), {
+    onLeadTag: async (call, n, box, server) => { if (first) { first = false; await held.shut } return server(call) },
+  })
+  await openTags(page)
+  await tagOption(page, 'Motivated').dblclick()
+  // Clicked anyway while marked busy (aria-disabled): the handler itself must ignore them.
+  await tagOption(page, 'Probate').click({ force: true })
+  await tagOption(page, 'Motivated').click({ force: true })
+  await nap(300)
+  assert.equal(state.leadTagCalls.length, 1, 'only the first click was sent while it was in flight')
+  assert.equal(await tagOption(page, 'Probate').getAttribute('aria-disabled'), 'true')
+  held.open()
+  await until(async () => (await leadVersion(page)) === '6', 'the one write answered')
+  assert.deepEqual(await pillNames(page), ['Motivated'])
+  await tagOption(page, 'Probate').click()
+  await until(async () => (await leadVersion(page)) === '7', 'the next write once the first settled')
+  assert.deepEqual(state.leadTagCalls.map((c) => [c.method, c.tagId]), [['PUT', T_MOT], ['PUT', T_PRO]])
+  assert.deepEqual(await pillNames(page), ['Motivated', 'Probate'])
+  await context.close()
+})
+
+test('D2.4b-1 a late answer older than the shown lead never replaces it (versions only grow)', async () => {
+  const { context, page } = await tagsApp(salesLead([tref(T_PRO)], 9), {
+    onLeadTag: async () => ({ status: 200, body: salesLead([tref(T_MOT)], 4) }),
+  })
+  await openTags(page)
+  await tagOption(page, 'Motivated').click()
+  await nap(500)
+  assert.equal(await leadVersion(page), '9')
+  assert.deepEqual(await pillNames(page), ['Probate'])
+  await context.close()
+})
+
+test('D2.4b-1 read only: the tags are shown, the control is not offered, nothing can be written', async () => {
+  const { context, page, state } = await tagsApp(salesLead([tref(T_MOT)]), { permissions: VIEW_ONLY })
+  assert.deepEqual(await pillNames(page), ['Motivated'])
+  assert.equal(await tagControl(page).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Tags on this deal' }).count(), 0)
+  assert.equal(state.leadTagCalls.length, 0)
+  await context.close()
+})
+
+test('D2.4b-1 refusals: 403 is reported and nothing changes; 404 tag_not_found is reported and the lead and tags are read again; a lost answer re-reads the lead; nothing retried', async () => {
+  let answer = { status: 403, body: { detail: 'Not allowed.', code: 'not_authorized' } }
+  const { context, page, state } = await tagsApp(salesLead([], 5), { onLeadTag: async () => answer })
+  await openTags(page)
+  await tagOption(page, 'Motivated').click()
+  await until(async () => (await tagPicker(page).getByTestId('tags-error').count()) === 1, '403 shown')
+  assert.equal(await tagPicker(page).getByRole('alert').innerText(), 'You don’t have permission to change tags on this lead.')
+  assert.deepEqual([await leadVersion(page), state.leadCalls.length, state.leadTagCalls.length], ['5', 1, 1], 'nothing changed, nothing re-read, not retried')
+  assert.equal(await page.getByTestId('lead-tag').count(), 0)
+
+  answer = { status: 404, body: { detail: 'No such tag.', code: 'tag_not_found' } }
+  const tagReads = state.tagCalls
+  await tagOption(page, 'Probate').click()
+  await until(async () => /This tag no longer exists/.test(await tagPicker(page).getByTestId('tags-error').innerText()), '404 shown')
+  await until(() => state.leadCalls.length === 2 && state.tagCalls > tagReads, 'the lead and the tags read again')
+  assert.equal(state.leadTagCalls.length, 2)
+
+  answer = 'drop'
+  await tagOption(page, 'Vacant Lot').click()
+  await until(async () => /couldn’t be confirmed/.test(await tagPicker(page).getByTestId('tags-error').innerText()), 'network failure shown')
+  await until(() => state.leadCalls.length === 3, 'the lead read again to learn the outcome')
+  assert.equal(state.leadTagCalls.length, 3, 'the PUT was not sent again')
+  await context.close()
+})
+
+test('D2.4b-1 lead_not_found and a malformed answer are reported; the lead is read again', async () => {
+  let answer = { status: 404, body: { detail: 'No such lead.', code: 'lead_not_found' } }
+  const { context, page, state } = await tagsApp(salesLead([], 5), { onLeadTag: async () => answer })
+  await openTags(page)
+  await tagOption(page, 'Motivated').click()
+  await until(async () => /no longer exists or isn’t available/.test(await tagPicker(page).getByTestId('tags-error').innerText().catch(() => '')), 'reported')
+  await until(() => state.leadCalls.length === 2, 'read again')
+  await context.close()
+
+  const bad = await tagsApp(salesLead([], 5), { onLeadTag: async () => ({ status: 200, body: { ok: true } }) })
+  await openTags(bad.page)
+  await tagOption(bad.page, 'Motivated').click()
+  await until(async () => /unexpected answer/.test(await tagPicker(bad.page).getByTestId('tags-error').innerText().catch(() => '')), 'malformed answer reported')
+  assert.equal(await leadVersion(bad.page), '5', 'never cached as the lead')
+  await until(() => bad.state.leadCalls.length === 2, 'read again')
+  await bad.context.close()
+})
+
+test('D2.4b-1 Operations lead: the same pills, picker and catalogue as a Sales lead', async () => {
+  const { context, page, state } = await tagsApp(opsLead([tref(T_ABS)], 5))
+  await page.getByTestId('deal-acquisitions').waitFor()
+  assert.deepEqual(await pillNames(page), ['Absentee Owner'])
+  await openTags(page)
+  assert.deepEqual(await optionNames(page), ['Absentee Owner', 'Motivated', 'Probate', 'Vacant Lot'])
+  await tagOption(page, 'Probate').click()
+  await until(async () => (await leadVersion(page)) === '6', 'applied')
+  assert.deepEqual(state.leadTagCalls.map((c) => [c.method, c.tagId]), [['PUT', T_PRO]])
+  assert.deepEqual(await pillNames(page), ['Absentee Owner', 'Probate'])
+  await context.close()
+})
+
+test('D2.4b-1 an open Acquisitions form saved after a tag change sends the new lead version and only its own change (no stale-version conflict)', async () => {
+  const { context, page, state, box } = await tagsApp(opsLead([], 5), {
+    onDealEdit: async () => ({ status: 200, body: { ...box.lead, arv: '260000.00', version: box.lead.version + 1 } }),
+  })
+  await acq(page).getByRole('button', { name: 'Edit acquisitions' }).click()
+  await acqInput(page, 'ARV').fill('260,000')
+  await openTags(page)
+  await tagOption(page, 'Motivated').click()
+  await until(async () => (await leadVersion(page)) === '6', 'the tag write raised the version')
+  await page.keyboard.press('Escape')
+  await until(async () => (await tagPicker(page).count()) === 0, 'closed')
+  assert.equal(await acqInput(page, 'ARV').inputValue(), '260,000', 'the draft survived the tag change')
+  await acqForm(page).getByRole('button', { name: 'Save' }).click()
+  await until(() => state.dealEditCalls.length === 1, 'saved')
+  assert.deepEqual(state.dealEditCalls[0].body, { expected_version: 6, arv: '260000.00' }, 'the current version, and only the ARV')
+  await until(async () => (await leadVersion(page)) === '7', 'the save answer')
+  assert.deepEqual(await pillNames(page), ['Motivated'], 'the tag stays')
+  await context.close()
+})
+
+// --- D2.4b-1 review: overlapping lead writes (M1), the catalogue's state (L1), a late failure (L3), the control's name (L4)
+
+/** An Operations lead with its deal; tag, expense and Dispositions writes go to one server-side lead (`srv.lead`). */
+async function writesApp({ onLeadTag, onExpense, onDealEdit } = {}) {
+  const srv = {}
+  const app = await tagsApp(opsLead([], 5), {
+    onLeadTag: onLeadTag && ((call, n, box, server) => onLeadTag(call, n, box, server)),
+    onExpense: onExpense && ((call, n) => onExpense(call, n, srv.box)),
+    onDealEdit: onDealEdit && ((call, n) => onDealEdit(call, n, srv.box)),
+  })
+  srv.box = app.box
+  await expensesBox(app.page).waitFor()
+  return app
+}
+/** The server adds the expense to the current lead (neither the lead's nor the deal's version changes [CODE: backend]). */
+const addExpenseOn = (box) => {
+  const d = box.lead.current_deal
+  box.lead = { ...box.lead, current_deal: { ...d, expenses: [...d.expenses, xp(d.expenses.length + 1, 'rehab', 'Rehab', '100.00')], expenses_total: '100.00', profit: '14900.00' } }
+  return { status: 201, body: box.lead }
+}
+async function sendExpense(page) {
+  await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
+  await expenseForm(page).getByLabel('Amount').fill('100')
+  await expenseForm(page).getByRole('button', { name: 'Add expense' }).click()
+}
+async function sendTag(page, name) {
+  await openTags(page)
+  await tagOption(page, name).click()
+}
+/** What the page shows of the lead: its version, tags, expenses and Revenue. */
+async function shown(page) {
+  return { version: await leadVersion(page), tags: await pillNames(page), expenses: await expenseRows(page), revenue: await dealText(page, 'revenue') }
+}
+
+test('D2.4b-1 M1: tag write processed first, expense second, answers arrive reversed: the page ends on the server\'s lead (tag and expense, v6)', async () => {
+  const tagHeld = noteGate()
+  const { context, page, state, box } = await writesApp({
+    onLeadTag: async (call, _n, _b, server) => { const answer = await server(call); await tagHeld.shut; return answer },
+    onExpense: async (_call, _n, b) => addExpenseOn(b),
+  })
+  await sendTag(page, 'Motivated')
+  await until(() => state.leadTagCalls.length === 1, 'the tag write reached the server')
+  await page.keyboard.press('Escape')
+  const reads = state.leadCalls.length
+  await sendExpense(page)
+  await until(() => state.expenseCalls.length === 1, 'the expense write reached the server')
+  await until(async () => (await expenseForm(page).count()) === 0, 'the expense answered first')
+  assert.equal(state.leadCalls.length, reads, 'no read while the tag write is still in flight')
+  tagHeld.open()
+  await until(async () => (await expenseRows(page)).length === 1 && (await pillNames(page)).length === 1, 'the server\'s lead shown')
+  assert.equal(state.leadCalls.length, reads + 1, 'one read of the lead, after both writes finished')
+  assert.deepEqual(await shown(page), { version: '6', tags: ['Motivated'], expenses: [['Rehab', '', '$100']], revenue: '$15,000' })
+  assert.equal(box.lead.version, 6)
+  await context.close()
+})
+
+test('D2.4b-1 M1: expense write processed first, tag second, answers arrive reversed: the page ends on the server\'s lead (tag and expense, v6)', async () => {
+  const expenseHeld = noteGate()
+  const { context, page, state } = await writesApp({
+    onExpense: async (_call, _n, b) => { const answer = addExpenseOn(b); await expenseHeld.shut; return answer },
+  })
+  await sendExpense(page)
+  await until(() => state.expenseCalls.length === 1, 'the expense write reached the server')
+  const reads = state.leadCalls.length
+  await sendTag(page, 'Probate')
+  await until(() => state.leadTagCalls.length === 1, 'the tag write reached the server')
+  await until(async () => (await tagOption(page, 'Probate').getAttribute('aria-disabled')) === null, 'the tag answered first')
+  assert.equal(state.leadCalls.length, reads, 'no read while the expense write is still in flight')
+  expenseHeld.open()
+  await until(async () => (await expenseForm(page).count()) === 0, 'the expense answered')
+  await until(async () => (await expenseRows(page)).length === 1 && (await pillNames(page)).length === 1, 'the server\'s lead shown')
+  assert.equal(state.leadCalls.length, reads + 1, 'one read of the lead, after both writes finished')
+  assert.deepEqual(await shown(page), { version: '6', tags: ['Probate'], expenses: [['Rehab', '', '$100']], revenue: '$15,000' })
+  await context.close()
+})
+
+test('D2.4b-1 M1: Dispositions processed first, expense second, answers reversed (the lead version never moves): both are shown, and the next save carries the new deal version', async () => {
+  const dispoHeld = noteGate()
+  const { context, page, state } = await writesApp({
+    onDealEdit: async (call, n, b) => {
+      const d = b.lead.current_deal
+      if (n === 1) {
+        b.lead = { ...b.lead, current_deal: { ...d, revenue: call.body.revenue, profit: '17900.00', version: d.version + 1 } }
+        const answer = { status: 200, body: b.lead }
+        await dispoHeld.shut
+        return answer
+      }
+      b.lead = { ...b.lead, current_deal: { ...d, revenue: call.body.revenue ?? d.revenue, version: d.version + 1 } }
+      return { status: 200, body: b.lead }
+    },
+    onExpense: async (_call, _n, b) => addExpenseOn(b),
+  })
+  await dispo(page).getByRole('button', { name: 'Edit dispositions' }).click()
+  await dispoForm(page).getByLabel('Revenue').fill('18000')
+  await dispoForm(page).getByRole('button', { name: 'Save' }).click()
+  await until(() => state.dealEditCalls.length === 1, 'Dispositions reached the server')
+  const reads = state.leadCalls.length
+  await sendExpense(page)
+  await until(async () => (await expenseForm(page).count()) === 0, 'the expense answered first')
+  assert.equal(state.leadCalls.length, reads)
+  dispoHeld.open()
+  await until(async () => (await dispoForm(page).count()) === 0, 'Dispositions answered')
+  await until(async () => (await expenseRows(page)).length === 1 && (await dealText(page, 'revenue')) === '$18,000', 'the server\'s lead shown')
+  assert.equal(state.leadCalls.length, reads + 1)
+  assert.deepEqual(await shown(page), { version: '5', tags: [], expenses: [['Rehab', '', '$100']], revenue: '$18,000' })
+
+  await dispo(page).getByRole('button', { name: 'Edit dispositions' }).click()
+  await dispoForm(page).getByLabel('Revenue').fill('19000')
+  await dispoForm(page).getByRole('button', { name: 'Save' }).click()
+  await until(() => state.dealEditCalls.length === 2, 'saved again')
+  assert.deepEqual(state.dealEditCalls[1].body, { expected_version: 3, revenue: '19000.00' }, 'the deal version from the server\'s lead')
+  await context.close()
+})
+
+test('D2.4b-1 M1: writes one after another need no extra read: each answer is applied as it arrives', async () => {
+  const { context, page, state } = await writesApp({ onExpense: async (_call, _n, b) => addExpenseOn(b) })
+  const reads = state.leadCalls.length
+  await sendTag(page, 'Motivated')
+  await until(async () => (await pillNames(page)).length === 1, 'tag shown')
+  await page.keyboard.press('Escape')
+  await sendExpense(page)
+  await until(async () => (await expenseRows(page)).length === 1, 'expense shown')
+  assert.deepEqual(await pillNames(page), ['Motivated'], 'the expense answer carries the tag')
+  await nap(150)
+  assert.equal(state.leadCalls.length, reads, 'no read of the lead')
+  await context.close()
+})
+
+test('D2.4b-1 L1: a tagged lead lists its tags at once and says the company\'s tags are loading, then that they failed (after the retry), with Try again', async () => {
+  const held = noteGate()
+  const { context, page, state } = await tagsApp(salesLead([tref(T_PRO)]), {
+    onTags: async (n) => {
+      if (n === 1) { await held.shut; return { status: 503, body: { detail: 'Tags are resting.', code: 'error' } } }
+      if (n === 2) return { status: 503, body: { detail: 'Tags are resting.', code: 'error' } }
+      return { status: 200, body: CTAGS }
+    },
+  })
+  await tagControl(page).click()
+  await tagPicker(page).waitFor()
+  await until(async () => (await tagPicker(page).getByTestId('tags-loading').count()) === 1, 'loading said')
+  assert.equal(await tagPicker(page).getByTestId('tags-loading').getAttribute('role'), 'status')
+  assert.deepEqual(await optionNames(page), ['Probate'], 'the lead\'s tag is listed while the catalogue loads')
+  assert.deepEqual(await onNames(page), ['Probate'])
+  held.open()
+  await until(async () => (await tagPicker(page).getByTestId('tags-load-error').count()) === 1, 'the failure said', 6000)
+  assert.equal(state.tagCalls, 2, 'retried once, then reported')
+  assert.match(await tagPicker(page).getByTestId('tags-load-error').innerText(), /The company's tags couldn't be loaded\. Tags are resting\./)
+  assert.equal(await tagPicker(page).getByTestId('tags-loading').count(), 0)
+  assert.deepEqual(await optionNames(page), ['Probate'], 'the lead\'s tag is still listed')
+  assert.deepEqual(await pillNames(page), ['Probate'], 'and its pill')
+  await tagPicker(page).getByRole('button', { name: 'Try again' }).click()
+  await until(async () => (await optionNames(page)).length === 4, 'the catalogue loaded')
+  assert.equal(await tagPicker(page).getByTestId('tags-load-error').count(), 0)
+  await context.close()
+})
+
+test('D2.4b-1 L3: a tag write that fails after the picker was closed shows no error when it is opened again', async () => {
+  for (const reopen of ['before the failure arrives', 'after it arrived']) {
+    const held = noteGate()
+    const { context, page, state } = await tagsApp(salesLead([]), {
+      onLeadTag: async () => { await held.shut; return { status: 403, body: { detail: 'No.', code: 'not_authorized' } } },
+    })
+    await sendTag(page, 'Motivated')
+    await until(() => state.leadTagCalls.length === 1, `${reopen}: sent`)
+    await page.keyboard.press('Escape')
+    await until(async () => (await tagPicker(page).count()) === 0, 'closed')
+    if (reopen === 'before the failure arrives') { await openTags(page); held.open() } else { held.open(); await openTags(page) }
+    await until(async () => (await tagOption(page, 'Motivated').getAttribute('aria-disabled')) === null, `${reopen}: the write finished`)
+    await nap(100)
+    assert.equal(await tagPicker(page).getByTestId('tags-error').count(), 0, `${reopen}: no stale error`)
+    await context.close()
+  }
+})
+
+test('D2.4b-1 L4: the empty control\'s accessible name contains its visible "Tag +"; the title stays "Tags on this deal"', async () => {
+  const empty = await tagsApp(salesLead([]))
+  const control = tagControl(empty.page)
+  assert.equal((await control.innerText()).trim(), 'Tag +')
+  assert.equal(await control.getAttribute('aria-label'), 'Tag +: Tags on this deal')
+  assert.equal(await control.getAttribute('title'), 'Tags on this deal')
+  assert.equal(await empty.page.getByRole('button', { name: /^Tag \+/ }).count(), 1, 'reachable by its visible text')
+  assert.equal(await empty.page.getByRole('button', { name: 'Tags on this deal' }).count(), 1, 'and by the LEO title')
+  await empty.context.close()
+  const tagged = await tagsApp(salesLead([tref(T_MOT)]))
+  assert.equal(await tagControl(tagged.page).getAttribute('aria-label'), 'Tags on this deal', 'compact (icons only): the title is the name')
+  await tagged.context.close()
 })

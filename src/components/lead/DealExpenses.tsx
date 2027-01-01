@@ -6,7 +6,8 @@ import {
   EXPENSE_CATEGORIES, EXPENSE_NOTE_MAX, amountFromPercent, categoryLabel, checkDraft, classifyExpenseFailure, closingCostsSuggestion, createBody,
   draftOf, emptyDraft, expenseFigures, moneyText, parsePercent, percentHelperOf, updateBody, type ExpenseDraft, type ExpenseFailure,
 } from '@/lib/deal-expenses'
-import { applyLeadWrite, reloadLead } from '@/lib/lead-detail'
+import { reloadLead } from '@/lib/lead-detail'
+import { beginLeadWrite, type LeadWrite } from '@/lib/lead-writes'
 import { apiClient } from '@/services/api/client'
 import { addExpense, deleteExpense, updateExpense } from '@/services/api/expenses'
 import { useAuthStore } from '@/stores/auth.store'
@@ -25,7 +26,8 @@ type Editing = { mode: 'add' } | { mode: 'edit'; expense: DealExpense } | null
  *   - Figures: the expenses, total and Profit come from the lead detail (no separate expenses read).
  *     The total and Profit are the server's; Profit is "—" when the deal has no revenue.
  *   - Writes (leads.edit): POST / PATCH / DELETE .../deals/{deal_id}/expenses/; each is sent once and
- *     answers the full lead detail, which replaces the cached lead (lib/lead-detail.ts applyLeadWrite).
+ *     answers the full lead detail, which reaches the cached lead through lib/lead-writes.ts (it
+ *     is ordered against tag and deal writes to the same lead).
  *     PATCH and DELETE carry the expense's own version.
  *   - Any deal status (open, cancelled, closed) can be edited [LEO].
  *   - A refusal showing the figures are out of date (version conflict, deal no longer current, expense
@@ -49,14 +51,16 @@ export function DealExpenses({ lead, deal }: { lead: LeadDetail; deal: CurrentDe
       setEditing(null)
     }
   }
-  const onWritten = (detail: LeadDetail, message: string) => {
-    if (companyId) applyLeadWrite(queryClient, companyId, lead.id, detail)
+  const onWritten = (write: LeadWrite | null, detail: LeadDetail, message: string) => {
+    write?.answered(detail)
     setFailure(null)
     setEditing(null)
     useUiStore.getState().showToast(message)
   }
 
+  const begin = () => ({ write: companyId ? beginLeadWrite(queryClient, companyId, lead.id) : null })
   const save = useMutation({
+    onMutate: begin,
     mutationFn: async (draft: ExpenseDraft) => {
       if (!companyId) throw new Error('No workspace selected.')
       const checked = checkDraft(draft)
@@ -68,22 +72,24 @@ export function DealExpenses({ lead, deal }: { lead: LeadDetail; deal: CurrentDe
       }
       return addExpense(apiClient.post, companyId, lead.id, deal.id, createBody(draft, checked.amount, checked.note))
     },
-    onSuccess: (detail) => {
-      if (detail === null) { setEditing(null); setFailure(null); return }
-      onWritten(detail, editing?.mode === 'edit' ? 'Expense updated.' : 'Expense added.')
+    onSuccess: (detail, _draft, ctx) => {
+      if (detail === null) { ctx.write?.abandoned(); setEditing(null); setFailure(null); return }
+      onWritten(ctx.write, detail, editing?.mode === 'edit' ? 'Expense updated.' : 'Expense added.')
     },
-    onError: (error) => {
+    onError: (error, _draft, ctx) => {
+      ctx?.write?.abandoned()
       if (error instanceof DraftError) { setFailure({ message: 'Check the highlighted fields.', reload: false, fields: error.fields }); return }
       onFailure(error)
     },
   })
   const remove = useMutation({
+    onMutate: begin,
     mutationFn: (expense: DealExpense) => {
       if (!companyId) throw new Error('No workspace selected.')
       return deleteExpense(apiClient.delete, companyId, lead.id, deal.id, expense.id, expense.version)
     },
-    onSuccess: (detail) => onWritten(detail, 'Expense deleted.'),
-    onError: onFailure,
+    onSuccess: (detail, _expense, ctx) => onWritten(ctx.write, detail, 'Expense deleted.'),
+    onError: (error, _expense, ctx) => { ctx?.write?.abandoned(); onFailure(error) },
   })
   const busy = save.isPending || remove.isPending
   const editable = canEdit && figures.supported
