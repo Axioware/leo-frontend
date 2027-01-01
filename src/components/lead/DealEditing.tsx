@@ -3,9 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCan } from '@/hooks/useCan'
 import { boardKeys, formatDecimalUsd, shouldRetryBoardRead } from '@/lib/board-view'
 import {
-  ACQUISITION_FIELDS, DISPOSITION_FIELDS, acquisitionValue, acquisitionsBody, acquisitionsDraftOf, classifyDealEditFailure, dealEditable,
-  dealTypeChoices, dispositionsBody, dispositionsDraftOf, isListingDeal, percentText, type AcquisitionKey, type AcquisitionsDraft, type DealEditFailure,
-  type DispositionKey, type DispositionsDraft,
+  ACQUISITION_FIELDS, DISPOSITION_FIELDS, EDIT_CONFLICT_MESSAGE, acquisitionValue, acquisitionsBaselineOf, acquisitionsBody, acquisitionsChangedSince, acquisitionsDraftOf,
+  classifyDealEditFailure, dealEditable, dealTypeChoices, dispositionsBaselineOf, dispositionsBody, dispositionsChangedSince, dispositionsDraftOf, isListingDeal, percentText,
+  type AcquisitionKey, type AcquisitionsDraft, type Baseline, type DealEditFailure, type DispositionKey, type DispositionsDraft,
 } from '@/lib/deal-editing'
 import { calendarDate, reloadLead } from '@/lib/lead-detail'
 import { beginLeadWrite } from '@/lib/lead-writes'
@@ -33,6 +33,10 @@ type Section = 'acquisitions' | 'dispositions'
  *     (ordered against tag and expense writes to the same lead). A conflict or
  *     a vanished deal reads the lead again; every failure is reported.
  *   - One section is edited at a time, so a save never meets a version the page itself just changed.
+ *   - Each editing session keeps a frozen baseline of its own fields. Another write on the page (a tag,
+ *     an expense) can bring someone else's change into the cached lead together with a newer version;
+ *     if any field of the open form differs from the baseline at Save, nothing is sent and the form
+ *     says so (Reload). Changes outside the form never block a save, which uses the latest versions.
  *   - Cancelled and closed deals are edited like open ones (the type too) [LEO].
  */
 export function DealEditing({ lead, deal }: { lead: LeadDetail; deal: CurrentDeal }) {
@@ -82,7 +86,23 @@ function useDealSave<Body>(lead: LeadDetail, send: (companyId: string, body: Bod
       }
     },
   })
-  return { mutation, failure, setFailure, companyId }
+  /** Read the lead again (the conflict's Reload). */
+  const reload = () => { if (companyId) void reloadLead(queryClient, companyId, lead.id) }
+  return { mutation, failure, setFailure, companyId, reload }
+}
+
+/**
+ * A save refused because a field of this form changed since editing began (see deal-editing.ts,
+ * "the editing session's baseline"). The draft stays until the user reloads or cancels; Reload ends
+ * the session and reads the lead again, so the next Edit starts from the latest figures.
+ */
+function EditConflict({ testId, onReload }: { testId: string; onReload: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger/40 px-2.5 py-2 text-xs text-danger" data-testid={testId}>
+      <span>{EDIT_CONFLICT_MESSAGE}</span>
+      <button type="button" className={smallButton} onClick={onReload}>Reload</button>
+    </div>
+  )
 }
 
 function money(value: string | null | undefined): string {
@@ -92,9 +112,12 @@ function money(value: string | null | undefined): string {
 function Acquisitions({ lead, deal, canEdit, editing, setEditing }: SectionProps) {
   const open = editing === 'acquisitions'
   const [draft, setDraft] = useState<AcquisitionsDraft | null>(null)
+  // The form's own fields as they were when editing began (frozen; never updated from the cache).
+  const [baseline, setBaseline] = useState<Baseline<AcquisitionKey> | null>(null)
+  const [conflict, setConflict] = useState(false)
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({})
-  const close = () => { setEditing(null); setDraft(null); setErrors({}) }
-  const { mutation, failure, setFailure, companyId } = useDealSave<Parameters<typeof updateAcquisitions>[3]>(
+  const close = () => { setEditing(null); setDraft(null); setBaseline(null); setConflict(false); setErrors({}) }
+  const { mutation, failure, setFailure, companyId, reload } = useDealSave<Parameters<typeof updateAcquisitions>[3]>(
     lead, (cid, body) => updateAcquisitions(apiClient.patch, cid, lead.id, body), close,
   )
   // The deal types to choose from (the Under Contract definition), read only while editing.
@@ -107,9 +130,15 @@ function Acquisitions({ lead, deal, canEdit, editing, setEditing }: SectionProps
   const choices = dealTypeChoices(defs.data, deal)
   const listing = isListingDeal(deal)
 
-  const start = () => { setFailure(null); setErrors({}); setDraft(acquisitionsDraftOf(lead, deal)); setEditing('acquisitions') }
+  const start = () => {
+    setFailure(null); setErrors({}); setConflict(false)
+    setDraft(acquisitionsDraftOf(lead, deal)); setBaseline(acquisitionsBaselineOf(lead, deal)); setEditing('acquisitions')
+  }
   const save = () => {
-    if (!draft) return
+    if (!draft || !baseline) return
+    // Someone changed a field of this form since editing began: never send the draft over it.
+    if (acquisitionsChangedSince(baseline, lead, deal).length > 0) { setConflict(true); return }
+    setConflict(false)
     const built = acquisitionsBody(lead, deal, draft, choices)
     if (!built.ok) { setErrors(built.errors); return }
     setErrors({})
@@ -168,6 +197,7 @@ function Acquisitions({ lead, deal, canEdit, editing, setEditing }: SectionProps
               </label>
             ))}
           </div>
+          {conflict && <EditConflict testId="acquisitions-conflict" onReload={() => { close(); reload() }} />}
           <div className="flex justify-end gap-2">
             <button type="button" className={smallButton} onClick={close} disabled={mutation.isPending}>Cancel</button>
             <button type="submit" className={primaryButton} disabled={mutation.isPending}>{mutation.isPending ? 'Saving…' : 'Save'}</button>
@@ -182,14 +212,21 @@ function Acquisitions({ lead, deal, canEdit, editing, setEditing }: SectionProps
 function Dispositions({ lead, deal, canEdit, editing, setEditing }: SectionProps) {
   const open = editing === 'dispositions'
   const [draft, setDraft] = useState<DispositionsDraft | null>(null)
+  const [baseline, setBaseline] = useState<Baseline<DispositionKey> | null>(null)
+  const [conflict, setConflict] = useState(false)
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({})
-  const close = () => { setEditing(null); setDraft(null); setErrors({}) }
-  const { mutation, failure, setFailure } = useDealSave<Parameters<typeof updateDeal>[4]>(
+  const close = () => { setEditing(null); setDraft(null); setBaseline(null); setConflict(false); setErrors({}) }
+  const { mutation, failure, setFailure, reload } = useDealSave<Parameters<typeof updateDeal>[4]>(
     lead, (cid, body) => updateDeal(apiClient.patch, cid, lead.id, deal.id, body), close,
   )
-  const start = () => { setFailure(null); setErrors({}); setDraft(dispositionsDraftOf(deal)); setEditing('dispositions') }
+  const start = () => {
+    setFailure(null); setErrors({}); setConflict(false)
+    setDraft(dispositionsDraftOf(deal)); setBaseline(dispositionsBaselineOf(deal)); setEditing('dispositions')
+  }
   const save = () => {
-    if (!draft) return
+    if (!draft || !baseline) return
+    if (dispositionsChangedSince(baseline, deal).length > 0) { setConflict(true); return }
+    setConflict(false)
     const built = dispositionsBody(deal, draft)
     if (!built.ok) { setErrors(built.errors); return }
     setErrors({})
@@ -225,6 +262,7 @@ function Dispositions({ lead, deal, canEdit, editing, setEditing }: SectionProps
               </label>
             ))}
           </div>
+          {conflict && <EditConflict testId="dispositions-conflict" onReload={() => { close(); reload() }} />}
           <div className="flex justify-end gap-2">
             <button type="button" className={smallButton} onClick={close} disabled={mutation.isPending}>Cancel</button>
             <button type="submit" className={primaryButton} disabled={mutation.isPending}>{mutation.isPending ? 'Saving…' : 'Save'}</button>

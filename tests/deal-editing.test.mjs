@@ -9,6 +9,7 @@ import { acquisitionsPath, dealPath, updateAcquisitions, updateDeal } from '../s
 import {
   ACQUISITION_FIELDS, DISPOSITION_FIELDS, acquisitionsBody, acquisitionsDraftOf, classifyDealEditFailure, dealEditable, dealTypeChoices, decimalDraft,
   dispositionsBody, dispositionsDraftOf, parseDate, parseMoney, parseOfferPct, percentText,
+  EDIT_CONFLICT_MESSAGE, acquisitionsBaselineOf, acquisitionsChangedSince, dispositionsBaselineOf, dispositionsChangedSince,
 } from '../src/lib/deal-editing.ts'
 
 const CID = '11111111-1111-4111-8111-111111111111'
@@ -163,4 +164,65 @@ test('failures: lead or deal version conflicts and a gone or replaced deal reloa
   const offline = classifyDealEditFailure(new TypeError('fetch failed'))
   assert.equal(offline.reload, false)
   assert.match(offline.message, /reach the server/)
+})
+
+// --- the editing session's baseline (lost-update guard) -------------------------------------------
+
+test('baseline: a frozen copy of the 12 Acquisitions fields and the deal id; later cache updates never change it', () => {
+  const l = lead()
+  const b = acquisitionsBaselineOf(l, l.current_deal)
+  assert.equal(b.dealId, DID)
+  assert.deepEqual(Object.keys(b.values), ACQUISITION_FIELDS.map((f) => f.key))
+  assert.deepEqual([b.values.price, b.values.arv, b.values.offer_pct, b.values.deal_type, b.values.under_contract_on, b.values.novation_mao],
+    ['185000.00', '250000.00', '64.000', CASH.id, '2027-01-05', null])
+  assert.ok(Object.isFrozen(b) && Object.isFrozen(b.values))
+  assert.throws(() => { 'use strict'; b.values.arv = '1' }, TypeError)
+  l.arv = '999.00' // the cached object changing does not reach the baseline
+  assert.equal(b.values.arv, '250000.00')
+  const d = dispositionsBaselineOf(deal({ buyer_price: '200000.00' }))
+  assert.deepEqual(d, { dealId: DID, values: { buyer_price: '200000.00', revenue: null } })
+  assert.ok(Object.isFrozen(d.values))
+})
+
+test('conflict: any form field changed since the baseline (lead or deal side, price variant, type, date, %, cleared); another deal is all fields', () => {
+  const b = acquisitionsBaselineOf(lead(), deal())
+  const changed = (leadOver, dealOver = {}) => acquisitionsChangedSince(b, lead(leadOver), deal(dealOver))
+  assert.deepEqual(changed({}), [])
+  assert.deepEqual(changed({ arv: '255000.00' }), ['arv'])
+  assert.deepEqual(changed({ cash_mao: null }), ['cash_mao'], 'cleared by someone')
+  assert.deepEqual(changed({ novation_mao: '1.00' }), ['novation_mao'], 'set from empty')
+  assert.deepEqual(changed({ offer_pct: '65.000' }), ['offer_pct'])
+  assert.deepEqual(changed({}, { contract_price: '186000.00' }), ['price'])
+  assert.deepEqual(changed({}, { projected_fee: '1.00', under_contract_on: '2027-01-06' }), ['projected_fee', 'under_contract_on'])
+  assert.deepEqual(changed({}, { deal_type: NOVATION }), ['deal_type'])
+  assert.deepEqual(changed({}, { deal_type: LISTING, listed_at: '185000.00', contract_price: null }), ['deal_type'], 'the price follows the variant: same amount, only the type changed')
+  assert.deepEqual(changed({}, { id: 'another-deal' }), ACQUISITION_FIELDS.map((f) => f.key))
+})
+
+test('no conflict: the same values in another spelling (trailing zeros, null vs ""), and changes outside the form', () => {
+  const b = acquisitionsBaselineOf(lead(), deal())
+  assert.deepEqual(acquisitionsChangedSince(b, lead({ arv: '250000', offer_pct: '64', novation_mao: '' }), deal({ contract_price: '185000.0' })), [])
+  const outside = lead({
+    version: 12, tags: [{ id: 't', name: 'Vacant', color: '' }], stage: { id: 's2' }, temperature: 'hot', notes: 'x',
+  })
+  const outsideDeal = deal({ version: 9, expenses: [{ id: 'e1' }], expenses_total: '500.00', profit: '1.00', buyer_price: '1.00', revenue: '2.00', scheduled_closing_date: '2027-03-01', status: 'cancelled' })
+  assert.deepEqual(acquisitionsChangedSince(b, outside, outsideDeal), [], 'versions, tags, stage, expenses, Profit, Dispositions figures, closing date, status')
+})
+
+test('Dispositions conflict: Buyer price or Revenue changed (or another deal); Acquisitions fields and expenses are outside it', () => {
+  const b = dispositionsBaselineOf(deal({ buyer_price: '200000.00' }))
+  assert.deepEqual(dispositionsChangedSince(b, deal({ buyer_price: '200000', version: 8, contract_price: '1.00', expenses_total: '9.00' })), [])
+  assert.deepEqual(dispositionsChangedSince(b, deal({ buyer_price: '201000.00' })), ['buyer_price'])
+  assert.deepEqual(dispositionsChangedSince(b, deal({ buyer_price: '200000.00', revenue: '1.00' })), ['revenue'])
+  assert.deepEqual(dispositionsChangedSince(b, deal({ id: 'x', buyer_price: '200000.00' })), ['buyer_price', 'revenue'])
+})
+
+test('after a tag-only update the body uses the latest version and only the user\'s changes', () => {
+  const start = lead()
+  const draft = { ...acquisitionsDraftOf(start, start.current_deal), arv: '260000', last_offer: '145,000' }
+  const latest = lead({ version: 8, tags: [{ id: 't', name: 'Vacant', color: '' }] })
+  assert.deepEqual(acquisitionsChangedSince(acquisitionsBaselineOf(start, start.current_deal), latest, latest.current_deal), [])
+  const built = acquisitionsBody(latest, latest.current_deal, draft, choices)
+  assert.deepEqual(built, { ok: true, body: { expected_version: 8, arv: '260000.00', last_offer: '145000.00' } })
+  assert.equal(EDIT_CONFLICT_MESSAGE, 'This deal changed while you were editing. Reload it before saving.')
 })

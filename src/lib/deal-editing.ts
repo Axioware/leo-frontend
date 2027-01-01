@@ -184,6 +184,62 @@ export function acquisitionsBody(
   return { ok: true, body: Object.keys(body).length === 1 ? null : body }
 }
 
+// --- the editing session's baseline -----------------------------------------------------------------
+//
+// A form's draft starts from the lead as it was when editing began; meanwhile an unrelated write (a
+// tag, an expense) can replace the cached lead with the server's latest, including someone else's
+// change to a field of this form. The body is built against that latest lead with its latest
+// version, so without a check the draft's old value of that field would be sent and silently undo the
+// other person's change (the version check cannot catch it). The baseline is a frozen copy of the
+// form's own fields at the start; before a save, the latest lead's values of those fields must still
+// equal it, otherwise the save is refused (a conflict). Fields outside the form (tags, notes, the
+// lead's stage, expenses...) are not compared: a change there never blocks a save.
+
+/** The stored values of a form's own fields when editing began (and the deal they belong to). Frozen. */
+export interface Baseline<K extends string> {
+  readonly dealId: string
+  readonly values: Readonly<Record<K, string | null>>
+}
+
+/** Two stored values of one field are the same: null and "" alike; decimals ignoring trailing zeros ("185000" = "185000.00"). */
+function sameStored(kind: FieldKind, a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = a ?? ''
+  const y = b ?? ''
+  if (kind === 'money' || kind === 'percent') return decimalDraft(x) === decimalDraft(y)
+  return x === y
+}
+
+const freeze = <K extends string>(dealId: string, values: Record<K, string | null>): Baseline<K> =>
+  Object.freeze({ dealId, values: Object.freeze({ ...values }) })
+
+export function acquisitionsBaselineOf(lead: LeadDetail, deal: CurrentDeal): Baseline<AcquisitionKey> {
+  const values = {} as Record<AcquisitionKey, string | null>
+  for (const f of ACQUISITION_FIELDS) values[f.key] = acquisitionValue(lead, deal, f.key)
+  return freeze(deal.id, values)
+}
+
+/**
+ * The Acquisitions fields whose stored value differs now from the baseline (all of them when the
+ * current deal is another one). Empty: nothing of this form changed since editing began.
+ */
+export function acquisitionsChangedSince(baseline: Baseline<AcquisitionKey>, lead: LeadDetail, deal: CurrentDeal): AcquisitionKey[] {
+  if (deal.id !== baseline.dealId) return ACQUISITION_FIELDS.map((f) => f.key)
+  return ACQUISITION_FIELDS.filter((f) => !sameStored(f.kind, baseline.values[f.key], acquisitionValue(lead, deal, f.key))).map((f) => f.key)
+}
+
+export function dispositionsBaselineOf(deal: CurrentDeal): Baseline<DispositionKey> {
+  return freeze(deal.id, { buyer_price: deal.buyer_price ?? null, revenue: deal.revenue ?? null })
+}
+
+/** The Dispositions figures that differ now from the baseline (both when the current deal is another one). */
+export function dispositionsChangedSince(baseline: Baseline<DispositionKey>, deal: CurrentDeal): DispositionKey[] {
+  if (deal.id !== baseline.dealId) return DISPOSITION_FIELDS.map((f) => f.key)
+  return DISPOSITION_FIELDS.filter((f) => !sameStored('money', baseline.values[f.key], deal[f.key])).map((f) => f.key)
+}
+
+/** The message a refused (conflicting) save shows. */
+export const EDIT_CONFLICT_MESSAGE = 'This deal changed while you were editing. Reload it before saving.'
+
 // --- Dispositions ----------------------------------------------------------------------------------
 
 export type DispositionsDraft = Record<DispositionKey, string>

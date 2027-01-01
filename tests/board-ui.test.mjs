@@ -3069,7 +3069,7 @@ test('D2.3b-2 Expenses: the server\'s expenses, total and Profit on the Deal car
 
 test('D2.3b-2 Add: categories in LEO order, Rehab first; POST once with category, amount and note only; the answer is the page (no second read)', async () => {
   const added = xDeal({ expenses: [xp(1, 'marketing', 'Marketing', '1250.50', { note: 'Mailers' })], expenses_total: '1250.50', profit: '13749.50' })
-  const { context, page, state, errors } = await expenseApp(xDeal(), async () => ({ status: 201, body: xLead(added, 6) }))
+  const { context, page, state, errors } = await expenseApp(xDeal(), async () => ({ status: 201, body: xLead(added) }))
   await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
   await expenseForm(page).waitFor()
   assert.deepEqual(await expenseForm(page).locator('select option').evaluateAll((els) => els.map((e) => e.textContent)),
@@ -3087,7 +3087,7 @@ test('D2.3b-2 Add: categories in LEO order, Rehab first; POST once with category
   assert.deepEqual(await expenseRows(page), [['Marketing', 'Mailers', '$1,250.50']])
   assert.equal(await page.getByTestId('expenses-total').innerText(), '$1,250.50')
   assert.equal(await dealText(page, 'profit'), '$13,749.50', 'the server\'s Profit')
-  assert.equal(await leadVersion(page), '6')
+  assert.equal(await leadVersion(page), '5', 'an expense write changes neither the lead\'s nor the deal\'s version [CODE: backend]')
   assert.equal(state.leadCalls.length, leadReads, 'the write answer replaced the cached lead: no second read')
   assert.equal(await expenseForm(page).count(), 0, 'the form closed')
   assert.match(await toastText(page), /Expense added\./)
@@ -3099,8 +3099,8 @@ test('D2.3b-2 Edit sends PATCH with the expense\'s expected_version and only wha
   const roof = xp(1, 'rehab', 'Rehab', '2400.00', { note: 'Roof', version: 3 })
   const edited = { ...roof, category: 'holding', category_label: 'Holding', amount: '2600.00', version: 4 }
   const { context, page, state, errors } = await expenseApp(xDeal({ expenses: [roof], expenses_total: '2400.00', profit: '12600.00' }), async (call) => {
-    if (call.method === 'PATCH') return { status: 200, body: xLead(xDeal({ expenses: [edited], expenses_total: '2600.00', profit: '12400.00' }), 6) }
-    if (call.method === 'DELETE') return { status: 200, body: xLead(xDeal(), 7) }
+    if (call.method === 'PATCH') return { status: 200, body: xLead(xDeal({ expenses: [edited], expenses_total: '2600.00', profit: '12400.00' })) }
+    if (call.method === 'DELETE') return { status: 200, body: xLead(xDeal()) }
     return null
   })
   await expensesBox(page).getByRole('button', { name: 'Edit Rehab expense' }).click()
@@ -3165,7 +3165,7 @@ test('D2.3b-2 conflicts: expense_version_conflict and deal_not_current are repor
     { status: 403, body: { detail: 'You do not have permission to perform this action.', code: 'not_authorized' } },
   ]
   const { context, page, state, box } = await expenseApp(xDeal({ expenses: [roof], expenses_total: '2400.00' }), async (call, n, b) => {
-    if (n === 1) b.lead = xLead(xDeal({ expenses: [newer], expenses_total: '2500.00' }), 6)
+    if (n === 1) b.lead = xLead(xDeal({ expenses: [newer], expenses_total: '2500.00' }))
     return answers[n - 1]
   })
   await expensesBox(page).getByRole('button', { name: 'Edit Rehab expense' }).click()
@@ -3192,7 +3192,7 @@ test('D2.3b-2 conflicts: expense_version_conflict and deal_not_current are repor
 })
 
 test('D2.3b-2 helpers: Commission and Closing costs take an optional percent of the buyer price; Closing costs suggests 2% of the contract price; the percent is never sent', async () => {
-  const { context, page, state } = await expenseApp(xDeal(), async () => ({ status: 201, body: xLead(xDeal(), 6) }))
+  const { context, page, state } = await expenseApp(xDeal(), async () => ({ status: 201, body: xLead(xDeal()) }))
   await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
   assert.equal(await page.getByTestId('expense-percent-helper').count(), 0, 'Rehab: no helper')
   await expenseForm(page).locator('select').selectOption({ label: 'Commission' })
@@ -3225,7 +3225,7 @@ test('D2.3b-2 helpers: Commission and Closing costs take an optional percent of 
 test('D2.3b-2 cancelled and closed deals can still be edited; a member without leads.edit sees the figures read-only', async () => {
   for (const status of ['cancelled', 'closed']) {
     const deal = xDeal({ status, expenses: [xp(1, 'rehab', 'Rehab', '100.00')], expenses_total: '100.00', ...(status === 'cancelled' ? { cancelled_at: '2027-01-10T10:00:00Z' } : { closed_at: '2027-01-10T10:00:00Z' }) })
-    const { context, page, state } = await expenseApp(deal, async () => ({ status: 201, body: xLead(deal, 6) }))
+    const { context, page, state } = await expenseApp(deal, async () => ({ status: 201, body: xLead(deal) }))
     assert.equal(await dealText(page, 'status'), status === 'cancelled' ? 'Cancelled' : 'Closed')
     assert.equal(await expensesBox(page).getByRole('button', { name: 'Edit Rehab expense' }).isEnabled(), true)
     await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
@@ -3419,7 +3419,7 @@ test('D2.3b-1 conflicts: a stale lead (Acquisitions) or Deal (Dispositions) vers
 test('D2.3b-1 cancelled and closed deals stay editable (the type too); a member without leads.edit sees the figures read-only; Expenses still work', async () => {
   for (const status of ['cancelled', 'closed']) {
     const d = xDeal({ status, ...(status === 'cancelled' ? { cancelled_at: '2027-01-10T10:00:00Z' } : { closed_at: '2027-01-10T10:00:00Z' }) })
-    const { context, page, state } = await dealApp(eLead(d), async () => ({ status: 200, body: eLead(d, 6) }))
+    const { context, page, state } = await dealApp(eLead(d), async () => ({ status: 200, body: eLead({ ...d, version: 3 }) }))
     await acq(page).getByRole('button', { name: 'Edit acquisitions' }).click()
     const select = acqForm(page).locator('select')
     await until(async () => (await select.locator('option').count()) === 10, 'types')
@@ -4369,4 +4369,132 @@ test('D2.4b-1 L4: the empty control\'s accessible name contains its visible "Tag
   const tagged = await tagsApp(salesLead([tref(T_MOT)]))
   assert.equal(await tagControl(tagged.page).getAttribute('aria-label'), 'Tags on this deal', 'compact (icons only): the title is the name')
   await tagged.context.close()
+})
+
+// --- DealEditing lost-update guard: the editing session's frozen baseline ----------------------------
+
+/** Puts a tag on the lead through the picker and closes it again (an unrelated write that refreshes the cached lead). */
+async function tagViaPicker(page, name, version) {
+  await openTags(page)
+  await tagOption(page, name).click()
+  await until(async () => (await leadVersion(page)) === version, `the tag write (v${version})`)
+  await page.keyboard.press('Escape')
+  await until(async () => (await tagPicker(page).count()) === 0, 'picker closed')
+}
+/**
+ * A tag server whose answer also carries `external` (someone else's change made meanwhile). A lead
+ * change raises the lead's version; a deal-only change (`{ lead: false }`) does not [CODE: backend].
+ */
+const withExternal = (external, { lead = true } = {}) => async (call, n, box, server) => {
+  if (n === 1) box.lead = { ...box.lead, ...external(box.lead), version: box.lead.version + (lead ? 1 : 0) }
+  return server(call)
+}
+const conflictBox = (page) => acqForm(page).getByTestId('acquisitions-conflict')
+
+test('DealEditing guard: someone else changed the same field (ARV) while it was being edited: Save is refused, nothing sent, draft kept, accessible message', async () => {
+  const { context, page, state } = await tagsApp(opsLead([], 5), { onLeadTag: withExternal(() => ({ arv: '255000.00' })) })
+  await acq(page).getByRole('button', { name: 'Edit acquisitions' }).click()
+  await acqInput(page, 'ARV').fill('260,000')
+  await tagViaPicker(page, 'Motivated', '7')
+  await acqForm(page).getByRole('button', { name: 'Save' }).click()
+  await conflictBox(page).waitFor()
+  assert.equal(await conflictBox(page).getAttribute('role'), 'alert')
+  assert.match(await conflictBox(page).innerText(), /^This deal changed while you were editing\. Reload it before saving\./)
+  await nap(300)
+  assert.equal(state.dealEditCalls.length, 0, 'no PATCH was sent')
+  assert.equal(await acqInput(page, 'ARV').inputValue(), '260,000', 'the draft is kept')
+  await acqForm(page).getByRole('button', { name: 'Save' }).click()
+  await nap(200)
+  assert.equal(state.dealEditCalls.length, 0, 'a second Save is refused too')
+  await context.close()
+})
+
+test('DealEditing guard: someone else changed another form field (Cash MAO) while ARV was edited: refused, their change is not overwritten; Reload, then a new session saves only ARV', async () => {
+  const { context, page, state, box } = await tagsApp(opsLead([], 5), {
+    onLeadTag: withExternal(() => ({ cash_mao: '170000.00' })),
+    onDealEdit: async (call) => ({ status: 200, body: { ...box.lead, arv: call.body.arv ?? box.lead.arv, version: box.lead.version + 1 } }),
+  })
+  await acq(page).getByRole('button', { name: 'Edit acquisitions' }).click()
+  await acqInput(page, 'ARV').fill('260,000')
+  assert.equal(await acqInput(page, 'Cash MAO').inputValue(), '160000', 'the draft holds the old Cash MAO')
+  await tagViaPicker(page, 'Motivated', '7')
+  await acqForm(page).getByRole('button', { name: 'Save' }).click()
+  await conflictBox(page).waitFor()
+  await nap(200)
+  assert.equal(state.dealEditCalls.length, 0, 'the old 160,000 was never sent over the new 170,000')
+
+  const reads = state.leadCalls.length
+  await conflictBox(page).getByRole('button', { name: 'Reload' }).click()
+  await until(() => state.leadCalls.length === reads + 1, 'the lead read again')
+  assert.equal(await acqForm(page).count(), 0, 'the session ended')
+  assert.equal(await acq(page).locator('[data-lead-field="cash_mao"]').innerText(), '$170,000', 'their change is shown')
+
+  await acq(page).getByRole('button', { name: 'Edit acquisitions' }).click()
+  assert.equal(await acqInput(page, 'Cash MAO').inputValue(), '170000', 'the new session starts from the latest figures')
+  await acqInput(page, 'ARV').fill('260,000')
+  await acqForm(page).getByRole('button', { name: 'Save' }).click()
+  await until(() => state.dealEditCalls.length === 1, 'saved')
+  assert.deepEqual(state.dealEditCalls[0].body, { expected_version: 7, arv: '260000.00' })
+  await until(async () => (await acqForm(page).count()) === 0, 'closed after the save')
+  await context.close()
+})
+
+test('DealEditing guard: changes outside the form (Dispositions, temperature, tags) never block; several local edits are all sent with the latest version', async () => {
+  const { context, page, state, box } = await tagsApp(opsLead([], 5), {
+    onLeadTag: withExternal((lead) => ({ temperature: 'hot', current_deal: { ...lead.current_deal, buyer_price: '199000.00' } })),
+    onDealEdit: async () => ({ status: 200, body: { ...box.lead, version: box.lead.version + 1 } }),
+  })
+  await acq(page).getByRole('button', { name: 'Edit acquisitions' }).click()
+  await acqInput(page, 'ARV').fill('260,000')
+  await acqInput(page, 'Last offer').fill('145000')
+  await acqInput(page, 'Offer %').fill('62.5')
+  await tagViaPicker(page, 'Probate', '7')
+  await acqForm(page).getByRole('button', { name: 'Save' }).click()
+  await until(() => state.dealEditCalls.length === 1, 'saved')
+  assert.deepEqual(state.dealEditCalls[0].body, { expected_version: 7, last_offer: '145000.00', arv: '260000.00', offer_pct: '62.500' })
+  assert.equal(await page.getByTestId('acquisitions-conflict').count(), 0)
+  await context.close()
+})
+
+test('DealEditing guard: an expense write while Acquisitions is open (no form field changed) does not block the save', async () => {
+  const { context, page, state, box } = await dealApp(eLead(xDeal()), async (_call, _n, b) => ({ status: 200, body: { ...b.lead, arv: '260000.00', version: b.lead.version + 1 } }), {
+    // An expense write changes neither the lead's nor the deal's version [CODE: backend].
+    onExpense: async () => {
+      const d = box.lead.current_deal
+      box.lead = { ...box.lead, current_deal: { ...d, expenses: [xp(1, 'rehab', 'Rehab', '100.00')], expenses_total: '100.00' } }
+      return { status: 201, body: box.lead }
+    },
+  })
+  await acq(page).getByRole('button', { name: 'Edit acquisitions' }).click()
+  await acqInput(page, 'ARV').fill('260,000')
+  await expensesBox(page).getByRole('button', { name: '+ Add' }).click()
+  await expenseForm(page).getByLabel('Amount').fill('100')
+  await expenseForm(page).getByRole('button', { name: 'Add expense' }).click()
+  await until(async () => (await expenseRows(page)).length === 1, 'the expense answer replaced the lead')
+  assert.equal(await leadVersion(page), '5', 'the lead version did not move')
+  assert.equal(await acqInput(page, 'ARV').inputValue(), '260,000')
+  await acqForm(page).getByRole('button', { name: 'Save' }).click()
+  await until(() => state.dealEditCalls.length === 1, 'saved')
+  assert.deepEqual(state.dealEditCalls[0].body, { expected_version: 5, arv: '260000.00' })
+  await context.close()
+})
+
+test('DealEditing guard: Dispositions too: Buyer price changed by someone else meanwhile refuses the save; Cancel ends the session', async () => {
+  const { context, page, state } = await tagsApp(opsLead([], 5), {
+    onLeadTag: withExternal((lead) => ({ current_deal: { ...lead.current_deal, buyer_price: '201000.00', version: lead.current_deal.version + 1 } }), { lead: false }),
+  })
+  await dispo(page).getByRole('button', { name: 'Edit dispositions' }).click()
+  await dispoForm(page).getByLabel('Revenue').fill('15000')
+  await tagViaPicker(page, 'Motivated', '6')
+  await dispoForm(page).getByRole('button', { name: 'Save' }).click()
+  const box = dispoForm(page).getByTestId('dispositions-conflict')
+  await box.waitFor()
+  assert.equal(await box.getAttribute('role'), 'alert')
+  await nap(200)
+  assert.equal(state.dealEditCalls.length, 0)
+  assert.equal(await dispoForm(page).getByLabel('Revenue').inputValue(), '15000', 'draft kept')
+  await dispoForm(page).getByRole('button', { name: 'Cancel' }).click()
+  assert.equal(await dispoForm(page).count(), 0)
+  assert.equal(await page.getByTestId('dispositions-conflict').count(), 0, 'the message goes with the session')
+  await context.close()
 })
